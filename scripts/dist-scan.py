@@ -92,10 +92,17 @@ The checks (the numbers are those of section 10.5):
          a windows or macos runtime of lib/cirka/rt/, a windows or darwin
          directory of the clang resource directory, any name with mingw, the
          Open SDK (MacOSX*, *.sdk, *.tbd, open-sdk), ld64.lld, lld-link).
-  6b     every ELF file (by its magic), external ones included: `readelf -V
-         --wide` gives a largest GLIBC_2.x of at most 2.34 and a largest
-         GLIBCXX_3.4.x of at most 3.4.30 among the versions it needs
-         (compared numerically). It also fails when readelf writes anything
+  6b     every ELF file (by its magic), external ones included: the versions
+         it needs (the entries of `.gnu.version_r` that `readelf -V --wide`
+         prints after `Version needs section`; the versions it defines do not
+         count) give a largest GLIBC_2.x of at most 2.34, a largest
+         GLIBCXX_3.4.x of at most 3.4.30 and a largest CXXABI_1.3.x of at most
+         1.3.13 (GCC 12's libstdc++), compared numerically component by
+         component. Any other name that starts with GLIBC_, GLIBCXX_ or
+         CXXABI_ fails, named: GLIBC_ABI_DT_RELR (glibc 2.36 or later: the
+         linker's -z pack-relative-relocs), GLIBC_PRIVATE, CXXABI_TM_1, ...
+         Names of other libraries (GCC_*) are not held to a floor. It also
+         fails when readelf writes anything
          to stderr or exits non-zero, and (checked in Python first) when an
          executable or shared object has no section headers or a section
          header table that goes past the end of the file. A missing readelf
@@ -130,6 +137,7 @@ none of them (our own pre-push scan reads the lines we add).
 
 import argparse
 import bisect
+import collections
 import fnmatch
 import hashlib
 import importlib.util
@@ -141,12 +149,17 @@ import struct
 import subprocess
 import sys
 
+# The scan loads scripts/check-cross-artifacts.py by path: nothing may leave a
+# __pycache__ in the checkout.
+sys.dont_write_bytecode = True
+
 KINDS = ("linux", "windows", "macos", "light", "full")
 CHECKS = ("1", "2", "3", "4a", "4b", "4c", "4d", "5", "6", "6a", "6b", "links")
 MAC_SYSROOT = "lib/cirka/sysroot/macos"
 SDK_NAME = "MacOSX11.3.sdk"
 GLIBC_MAX = (2, 34)
 GLIBCXX_MAX = (3, 4, 30)
+CXXABI_MAX = (1, 3, 13)  # GCC 12's libstdc++ (the Ubuntu 22.04 build image)
 LIST_LIMIT = 100
 READELF_TIMEOUT = 300
 
@@ -849,6 +862,37 @@ def elf_sections(data):
     return out
 
 
+SHT_GNU_VERNEED = 0x6FFFFFFE
+
+
+def elf_has_verneed(data):
+    """True when an ELF file has a section of type SHT_GNU_verneed
+    (`.gnu.version_r`): the file needs versions, so that the output of
+    `readelf -V` must show them. False when it has none or when its section
+    headers cannot be read (6b reports the shapes that matter)."""
+    h = elf_header(data)
+    if h is None:
+        return False
+    cls, e, _etype, shoff, shentsize, shnum, _strndx = h
+    if shoff == 0 or shentsize < (64 if cls == 2 else 40):
+        return False
+    try:
+        if shnum == 0:  # the count is in the size of section 0
+            if shoff + shentsize > len(data):
+                return False
+            size_at = 32 if cls == 2 else 20
+            fmt = "Q" if cls == 2 else "I"
+            (shnum,) = struct.unpack_from(e + fmt, data, shoff + size_at)
+        if shoff + shnum * shentsize > len(data):
+            return False
+        return any(
+            struct.unpack_from(e + "I", data, shoff + i * shentsize + 4)[0] == SHT_GNU_VERNEED
+            for i in range(shnum)
+        )
+    except (struct.error, OverflowError):
+        return False
+
+
 def compressed_problem(data):
     """Check 3: why a file's content cannot be checked because it is
     compressed (None when it is not)."""
@@ -994,8 +1038,25 @@ class Readelf:
         return self.path
 
     def needs(self, path):
-        """(GLIBC max, GLIBCXX max, error): the largest versions the ELF
-        needs (tuples or None), or the error text."""
+        """Needs(...) of an ELF file: the largest GLIBC_, GLIBCXX_ and CXXABI_
+        versions it needs (tuples or None), the largest GCC_ one (information
+        only), the names that start with GLIBC_, GLIBCXX_ or CXXABI_ but are
+        not numbered versions (`refused`), or the error text.
+
+        Only the version needs are read: the entries of `.gnu.version_r`, which
+        `readelf -V` prints after the line `Version needs section ...` as
+        `<offset>: Version: 1  File: libc.so.6  Cnt: 2` and, under it, one
+        `<offset>:   Name: GLIBC_2.34  Flags: none  Version: 3` line per needed
+        version (the `Name:` of each entry under a `File:` line). The version
+        definitions (`Version definition section ...`, what the file itself
+        defines) and the symbol versions do not count.
+
+        The reader fails closed: when the file has a section of type
+        SHT_GNU_verneed, the output must have the `Version needs section`
+        header, the `Name:` lines under each `File:` line must be as many as
+        its `Cnt:`, and a `Name index:` line (binutils prints it for an
+        invalid name offset) is an error. A file without that section needs
+        no version, and its output is not held to any of this."""
         readelf = self.resolve()
         env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
         try:
@@ -1007,35 +1068,135 @@ class Readelf:
                 timeout=READELF_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
-            return None, None, "readelf did not finish"
+            return Needs(None, None, None, None, (), "readelf did not finish")
         except OSError as e:
             raise Usage(f"cannot run readelf: {e.strerror}")
         if r.returncode != 0:
-            return None, None, f"readelf failed (exit {r.returncode})"
+            return Needs(None, None, None, None, (), f"readelf failed (exit {r.returncode})")
         if r.stderr:
-            return None, None, "readelf reported a problem with the file"
-        glibc = glibcxx = None
+            return Needs(None, None, None, None, (), "readelf reported a problem with the file")
+        try:
+            with open(path, "rb") as f:
+                has_verneed = elf_has_verneed(f.read())
+        except OSError as e:
+            return Needs(None, None, None, None, (), f"cannot read the file: {e.strerror}")
+        maxima = {"GLIBC": None, "GLIBCXX": None, "CXXABI": None, "GCC": None}
+        refused = []
         in_needs = False
+        in_file = False
+        saw_header = False
+        declared = None  # the `Cnt:` of the `File:` line being read
+        counted = 0  # the `Name:` lines under it
+
+        def unfinished():
+            # The error of a `File:` line whose `Name:` lines are not `Cnt:`.
+            if declared is not None and has_verneed and counted != declared:
+                return (
+                    f"readelf's version needs are not recognised: a File line says "
+                    f"Cnt: {declared} and has {counted} Name lines"
+                )
+            return None
+
         for line in r.stdout.decode("ascii", "replace").split("\n"):
             if line.startswith("Version needs section"):
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
                 in_needs = True
+                in_file = False
+                saw_header = True
+                declared = None
                 continue
-            if line.startswith("Version "):
+            if line.startswith("Version "):  # another section: definitions, symbols
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
                 in_needs = False
+                declared = None
                 continue
             if not in_needs:
                 continue
-            for m in re.finditer(r"Name: (GLIBC|GLIBCXX)_([0-9]+(?:\.[0-9]+)*)(?=\s|$)", line):
-                v = tuple(int(x) for x in m.group(2).split("."))
-                if m.group(1) == "GLIBC":
-                    glibc = v if glibc is None or v > glibc else glibc
-                else:
-                    glibcxx = v if glibcxx is None or v > glibcxx else glibcxx
-        return glibc, glibcxx, None
+            if re.search(r"\bName index: ", line):
+                return Needs(
+                    None, None, None, None, (), "readelf's version needs are not recognised: a Name index line (an invalid name offset)"
+                )
+            if re.search(r"\bFile: ", line):
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
+                in_file = True
+                cnt = re.search(r"\bCnt: ([0-9]+)\s*$", line)
+                declared = int(cnt.group(1)) if cnt else None
+                counted = 0
+                if has_verneed and declared is None:
+                    return Needs(
+                        None, None, None, None, (), "readelf's version needs are not recognised: a File line has no Cnt"
+                    )
+                continue
+            m = re.search(r"\bName: (\S+)", line)
+            if not (in_file and m):
+                continue
+            counted += 1
+            name = m.group(1)
+            v = whole(r"(GLIBC|GLIBCXX|CXXABI|GCC)_([0-9]+(?:\.[0-9]+)*)", name)
+            if v:
+                ver = tuple(int(x) for x in v.group(2).split("."))
+                old = maxima[v.group(1)]
+                maxima[v.group(1)] = ver if old is None or ver > old else old
+            elif name.startswith(("GLIBC_", "GLIBCXX_", "CXXABI_")) and name not in refused:
+                refused.append(name)
+        problem = unfinished()
+        if problem:
+            return Needs(None, None, None, None, (), problem)
+        if has_verneed and not saw_header:
+            return Needs(
+                None,
+                None,
+                None,
+                None,
+                (),
+                "readelf's version needs are not recognised: the file has a .gnu.version_r section, "
+                "but the output has no 'Version needs section' header (a translated readelf?)",
+            )
+        return Needs(maxima["GLIBC"], maxima["GLIBCXX"], maxima["CXXABI"], maxima["GCC"], tuple(refused), None)
+
+
+Needs = collections.namedtuple("Needs", "glibc glibcxx cxxabi gcc refused error")
 
 
 def dotted(v):
     return ".".join(str(x) for x in v)
+
+
+def refused_text(name):
+    """Why a version name that is not a numbered GLIBC_, GLIBCXX_ or CXXABI_
+    version fails 6b."""
+    # The name is the file's own text: only plain characters, and not too long.
+    name = re.sub(r"[^A-Za-z0-9_.+-]", "?", name)[:64]
+    if name == "GLIBC_ABI_DT_RELR":
+        return (
+            f"needs {name}, which needs glibc 2.36 or later (the linker's "
+            "-z pack-relative-relocs); the floor is glibc " + dotted(GLIBC_MAX)
+        )
+    return f"needs {name}, a version name that is not numbered, so that it cannot be held to the floor"
+
+
+def needs_problems(n):
+    """[(kind, text)] for a Needs result that has no error: the versions above
+    the floors (kind `glibc`, `glibcxx` or `cxxabi`) and the refused names
+    (kind `refused`). The floors are GLIBC_2.34, GLIBCXX_3.4.30 and
+    CXXABI_1.3.13."""
+    out = []
+    for kind, found, limit in (
+        ("glibc", n.glibc, GLIBC_MAX),
+        ("glibcxx", n.glibcxx, GLIBCXX_MAX),
+        ("cxxabi", n.cxxabi, CXXABI_MAX),
+    ):
+        if found is not None and found > limit:
+            out.append((kind, f"needs {kind.upper()}_{dotted(found)} (the floor is {dotted(limit)})"))
+    for name in n.refused:
+        out.append(("refused", refused_text(name)))
+    return out
 
 
 def check_6b(rel, path, data, readelf, rep):
@@ -1043,14 +1204,12 @@ def check_6b(rel, path, data, readelf, rep):
     if problem:
         rep.fail("6b", rel, problem)
         return
-    glibc, glibcxx, err = readelf.needs(path)
-    if err:
-        rep.fail("6b", rel, err)
+    n = readelf.needs(path)
+    if n.error:
+        rep.fail("6b", rel, n.error)
         return
-    if glibc is not None and glibc > GLIBC_MAX:
-        rep.fail("6b", rel, f"needs GLIBC_{dotted(glibc)} (the floor is {dotted(GLIBC_MAX)})")
-    if glibcxx is not None and glibcxx > GLIBCXX_MAX:
-        rep.fail("6b", rel, f"needs GLIBCXX_{dotted(glibcxx)} (the floor is {dotted(GLIBCXX_MAX)})")
+    for _kind, text in needs_problems(n):
+        rep.fail("6b", rel, text)
 
 
 def sdk_status(rel, kind, digest, target, open_sdk, open_links):

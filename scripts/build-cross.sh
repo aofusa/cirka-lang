@@ -3,7 +3,7 @@
 # it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
 # §3.2). Run on the host (Docker is needed; not inside the dev container).
 #
-#   scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw> [--out DIR] [--runtime] [--tests]
+#   scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|linux> [--out DIR] [--runtime] [--tests]
 #
 #   windows   docker/Dockerfile.windows (cargo-xwin):
 #             cirka.exe achc.exe
@@ -33,11 +33,27 @@
 #             maps/cirka.cargo.json and maps/achc.cargo.json, cargo's messages
 #             of that re-link (the checker requires that only the binary
 #             itself was built again).
-#             Takes neither --runtime nor --tests (the tests are what it
-#             builds); check it with check-cross-artifacts.py windows-mingw
+#             Takes no --tests (the tests are what it builds); check it with
+#             check-cross-artifacts.py windows-mingw. With --runtime it also
+#             copies /rt out as rt/x86_64-pc-windows-msvc/cirka_rt.lib and
+#             debug/cirka_rt.lib: the runtime for the target the programs
+#             that cirka.exe links are for, which the image's stage `rust`
+#             builds in any case (scripts/dist-products.sh reads it there;
+#             without --runtime the calls and the files are the same as
+#             before)
+#   linux     docker/Dockerfile.linux (FEAT-0347, R4; 23-distribution.md 6.1):
+#             the Linux cirka and the runtime for x86_64-unknown-linux-gnu,
+#             built on ubuntu:22.04 (the floor of glibc 2.34 the Linux
+#             archive promises), in the layout of 23 section 8.2: bin/cirka
+#             and lib/cirka/rt/x86_64-unknown-linux-gnu/{libcirka_rt.a,
+#             debug/, pic/, pic-debug/} (no tsan). It has no achc (it is not
+#             released) and always builds the runtimes: it takes none of
+#             --runtime, --tests and --sdk. Check it with
+#             check-cross-artifacts.py linux
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
-#   --runtime also build the runtime library: for windows
+#   --runtime also build the runtime library (windows-mingw: copy out the one
+#             that the image always builds, see above): for windows
 #             rt/x86_64-pc-windows-msvc/cirka_rt.lib and .../debug/cirka_rt.lib
 #             (release and debug, the layout CIRKA_RUNTIME_DIR takes,
 #             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a and
@@ -75,8 +91,10 @@
 # Every run also writes DIR/commit.txt: the short commit of this tree
 # (`git rev-parse --short HEAD`), which it passes to the build as
 # CIRKA_COMMIT so that `achc --version` names it (BUG-0351; the images have no
-# .git). check-cross-artifacts.py looks for these bytes in achc's binary. The
-# file is empty when git failed.
+# .git). check-cross-artifacts.py looks for these bytes in achc's binary (the
+# systems with an achc), and dist-products.sh --from compares the file with
+# the HEAD of the checkout it runs in (all three systems; linux has no achc
+# and takes no CIRKA_COMMIT). The file is empty when git failed.
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
@@ -89,7 +107,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|linux> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
 }
 
 os=""
@@ -100,7 +118,7 @@ sdk=""
 sdk_given=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        windows | macos | windows-mingw-trial | windows-mingw)
+        windows | macos | windows-mingw-trial | windows-mingw | linux)
             [ -z "$os" ] || { usage; exit 2; }
             os="$1"
             ;;
@@ -143,8 +161,13 @@ if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; 
     usage
     exit 2
 fi
-if [ "$os" = windows-mingw ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
-    echo "build-cross: windows-mingw takes neither --runtime nor --tests" >&2
+if [ "$os" = windows-mingw ] && [ "$tests" = 1 ]; then
+    echo "build-cross: windows-mingw takes no --tests (the tests are what it builds)" >&2
+    usage
+    exit 2
+fi
+if [ "$os" = linux ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
+    echo "build-cross: linux takes neither --runtime nor --tests (its runtimes are always built)" >&2
     usage
     exit 2
 fi
@@ -159,6 +182,7 @@ case "$os" in
     windows | windows-mingw) files=(cirka.exe achc.exe) ;;
     macos) files=(cirka achc) ;;
     windows-mingw-trial) files=() ;;
+    linux) files=() ;;
 esac
 
 # The Rust version is written once, in rust-toolchain.toml; the Dockerfiles
@@ -249,10 +273,13 @@ if [ "$os" = macos ]; then
 fi
 
 # The commit that `achc --version` prints (BUG-0351). The images have no .git
-# (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system. It
-# is empty when git fails (not a repository, no git): the build goes on and
-# achc says `unknown`; check-cross-artifacts.py then fails on the empty
-# commit.txt, so the gap is seen.
+# (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system that
+# builds an achc (not linux: its image builds none and takes no CIRKA_COMMIT;
+# it only gets commit.txt below). It is empty when git fails (not a repository,
+# no git): the build goes on and achc says `unknown`; check-cross-artifacts.py
+# then fails on the empty commit.txt of the systems with an achc, and
+# dist-products.sh --from refuses an empty commit.txt of any system, so the
+# gap is seen.
 commit="$(git rev-parse --short HEAD 2>/dev/null || true)"
 if [ -n "$commit" ]; then
     echo "build-cross: commit $commit (CIRKA_COMMIT)"
@@ -271,13 +298,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# linux builds no achc and always builds its runtimes: its image takes only the
+# Rust channel.
+if [ "$os" = linux ]; then
+    common=(--build-arg "RUST_CHANNEL=$channel")
+else
+    # windows-mingw builds its runtime in any case (the stage `rust`): its
+    # build arguments do not depend on --runtime, which only copies it out.
+    build_runtime="$runtime"
+    [ "$os" != windows-mingw ] || build_runtime=0
+    common=(--build-arg "RUST_CHANNEL=$channel" --build-arg "BUILD_RUNTIME=$build_runtime" --build-arg "CIRKA_COMMIT=$commit")
+fi
+
 echo "==> docker build docker/Dockerfile.$os (target artifact)"
 docker build \
     -f "docker/Dockerfile.$os" \
     --target artifact \
-    --build-arg "RUST_CHANNEL=$channel" \
-    --build-arg "BUILD_RUNTIME=$runtime" \
-    --build-arg "CIRKA_COMMIT=$commit" \
+    "${common[@]}" \
     ${extra[@]+"${extra[@]}"} \
     -t "$tag" \
     "$root"
@@ -317,6 +354,10 @@ fi
 if [ "$os" = windows-mingw ]; then
     rm -rf "${out:?}/tests-win" "${out:?}/maps"
 fi
+if [ "$os" = linux ]; then
+    rm -f "${out:?}/bin/cirka"
+    rm -rf "${out:?}/lib/cirka/rt"
+fi
 cid="$(docker create "$tag")"
 for f in ${files[@]+"${files[@]}"}; do
     docker cp "$cid:/$f" "$out/$f"
@@ -328,6 +369,13 @@ if [ "$os" = windows-mingw ]; then
     docker cp "$cid:/tests-win" "$out/tests-win"
     # The link maps of cirka.exe and achc.exe (unit 4b): the checker reads them.
     docker cp "$cid:/maps" "$out/maps"
+fi
+if [ "$os" = linux ]; then
+    # 23 section 8.2: bin/cirka and lib/cirka/rt/<triple>/. The destination
+    # of `docker cp` of a directory must not exist (the old rt/ was removed).
+    mkdir -p "$out/bin" "$out/lib/cirka"
+    docker cp "$cid:/bin/cirka" "$out/bin/cirka"
+    docker cp "$cid:/lib/cirka/rt" "$out/lib/cirka/rt"
 fi
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"

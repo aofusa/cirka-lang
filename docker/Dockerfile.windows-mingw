@@ -58,7 +58,7 @@
 #               driver; then scripts/check-mingw-pseudo-reloc.sh (BUG-0352)
 #               builds a program whose C file needs a pseudo relocation: it
 #               must fail, and link with `-Wl,--enable-runtime-pseudo-reloc`
-#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/
+#   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/ /rt/
 
 # ==========================================
 # 1. Tools
@@ -295,4 +295,8 @@ FROM scratch AS artifact
 COPY --from=link /out/ /
 COPY --from=compilers /out/ /
 COPY --from=maps /maps/ /maps/
+# The runtime for x86_64-pc-windows-msvc (cirka_rt.lib and debug/cirka_rt.lib)
+# that the stage `rust` built for the tests: build-cross.sh windows-mingw
+# --runtime copies /rt out (dist-products.sh takes it from there).
+COPY --from=rust /rt/msvc /rt/x86_64-pc-windows-msvc/
 ENTRYPOINT ["/tests-win/none"]

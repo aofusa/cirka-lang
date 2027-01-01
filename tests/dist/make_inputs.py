@@ -19,6 +19,17 @@ the tests then put into dummy trees; none of them holds a real program.
                                   (sh_link = 1, sh_info = number of Verneed),
                                   3 .shstrtab (e_shstrndx)
 
+    make_inputs.py elf OUT [--section NAME=FLAGS]... NAME...
+        The same, with an empty section NAME and the sh_flags FLAGS (a number,
+        `0x2` is SHF_ALLOC) after `.shstrtab` for each --section: e.g.
+        `--section .debug_info=0` (debug information) or
+        `--section .debug_gdb_scripts=2` (the loaded one of every rustc build).
+
+    make_inputs.py rel OUT [--rodata TEXT] [--undefined NAME]... NAME...
+        A minimal ELF64 relocatable object (x86-64), a member of the runtime
+        archives: `.rodata` holding TEXT, and a symbol table that defines the
+        global functions NAME... (and lists the --undefined ones as undefined).
+
     make_inputs.py pe OUT DLL...
         A minimal PE32+ (x86-64) with one section that holds an import
         directory naming each DLL (no thunks: only the names are read).
@@ -57,10 +68,13 @@ def align(n, to):
     return (n + to - 1) // to * to
 
 
-def make_elf(names):
+def make_elf(names, extra=()):
+    """`extra`: [(section name, sh_flags)], empty PROGBITS sections that come
+    after `.shstrtab` (e.g. (".debug_info", 0), or (".debug_gdb_scripts", 2),
+    the loaded one that rustc puts into every linux-gnu executable)."""
     groups = {}
     for n in names:
-        lib = "libstdc++.so.6" if n.startswith("GLIBCXX_") else "libc.so.6"
+        lib = "libstdc++.so.6" if n.startswith(("GLIBCXX_", "CXXABI_")) else "libc.so.6"
         groups.setdefault(lib, []).append(n)
 
     dynstr = bytearray(b"\0")
@@ -87,7 +101,7 @@ def make_elf(names):
 
     shstr = bytearray(b"\0")
     names_at = {}
-    for s in (".dynstr", ".gnu.version_r", ".shstrtab"):
+    for s in (".dynstr", ".gnu.version_r", ".shstrtab") + tuple(n for n, _f in extra):
         names_at[s] = len(shstr)
         shstr.extend(s.encode() + b"\0")
 
@@ -110,7 +124,7 @@ def make_elf(names):
         56,  # e_phentsize
         0,  # e_phnum
         64,  # e_shentsize
-        4,  # e_shnum
+        4 + len(extra),  # e_shnum
         3,  # e_shstrndx
     )
     assert len(header) == 64
@@ -123,13 +137,75 @@ def make_elf(names):
         + shdr(names_at[".dynstr"], 3, 2, dynstr_off, len(dynstr), 0, 0, 1)  # SHT_STRTAB, SHF_ALLOC
         + shdr(names_at[".gnu.version_r"], 0x6FFFFFFE, 2, need_off, len(need), 1, len(files), 8)
         + shdr(names_at[".shstrtab"], 3, 0, shstr_off, len(shstr), 0, 0, 1)
+        + b"".join(shdr(names_at[n], 1, f, shstr_off, 0, 0, 0, 1) for n, f in extra)  # SHT_PROGBITS, no bytes
     )
-    assert len(sections) == 256
+    assert len(sections) == 256 + 64 * len(extra)
 
     out = bytearray(header)
     out += dynstr
     out += bytes(need_off - len(out))
     out += need
+    out += shstr
+    out += bytes(sh_off - len(out))
+    out += sections
+    return bytes(out)
+
+
+def make_rel(defined=(), undefined=(), rodata=b""):
+    """A minimal ELF64 relocatable object (ET_REL, x86-64), as the members of
+    the `libcirka_rt.a` archives are: `.rodata` holding `rodata`, and a symbol
+    table (`.symtab` with `.strtab`) that defines each global function of
+    `defined` and lists each of `undefined` as undefined."""
+    strtab = bytearray(b"\0")
+    symtab = bytearray(24)  # the null symbol
+    for i, (name, shndx) in enumerate([(n, 1) for n in defined] + [(n, 0) for n in undefined]):
+        # Elf64_Sym: st_name u32, st_info u8, st_other u8, st_shndx u16, st_value u64, st_size u64
+        symtab += struct.pack("<IBBHQQ", len(strtab), 0x12, 0, shndx, 0, 0)  # STB_GLOBAL, STT_FUNC
+        strtab.extend(name.encode() + b"\0")
+    shstr = bytearray(b"\0")
+    names_at = {}
+    for s in (".rodata", ".symtab", ".strtab", ".shstrtab"):
+        names_at[s] = len(shstr)
+        shstr.extend(s.encode() + b"\0")
+    ro_off = 64
+    str_off = ro_off + len(rodata)
+    sym_off = align(str_off + len(strtab), 8)
+    shstr_off = sym_off + len(symtab)
+    sh_off = align(shstr_off + len(shstr), 8)
+    ident = b"\x7fELF" + bytes([2, 1, 1, 0, 0]) + bytes(7)
+    header = ident + struct.pack(
+        "<HHIQQQIHHHHHH",
+        1,  # e_type: ET_REL
+        62,  # e_machine: EM_X86_64
+        1,  # e_version
+        0,  # e_entry
+        0,  # e_phoff
+        sh_off,  # e_shoff
+        0,  # e_flags
+        64,  # e_ehsize
+        0,  # e_phentsize
+        0,  # e_phnum
+        64,  # e_shentsize
+        5,  # e_shnum
+        4,  # e_shstrndx
+    )
+    assert len(header) == 64
+
+    def shdr(name, typ, flags, off, size, link, info, alignment, entsize=0):
+        return struct.pack("<IIQQQQIIQQ", name, typ, flags, 0, off, size, link, info, alignment, entsize)
+
+    sections = (
+        bytes(64)
+        + shdr(names_at[".rodata"], 1, 2, ro_off, len(rodata), 0, 0, 1)  # SHT_PROGBITS, SHF_ALLOC
+        + shdr(names_at[".symtab"], 2, 0, sym_off, len(symtab), 3, 1, 8, 24)  # link = .strtab, info = first global
+        + shdr(names_at[".strtab"], 3, 0, str_off, len(strtab), 0, 0, 1)
+        + shdr(names_at[".shstrtab"], 3, 0, shstr_off, len(shstr), 0, 0, 1)
+    )
+    out = bytearray(header)
+    out += rodata
+    out += strtab
+    out += bytes(sym_off - len(out))
+    out += symtab
     out += shstr
     out += bytes(sh_off - len(out))
     out += sections
@@ -235,8 +311,20 @@ def make_sdk(tree, hashes, files, symlinks):
 
 
 def main(argv):
-    if len(argv) >= 3 and argv[0] == "elf":
-        data = make_elf(argv[2:])
+    if len(argv) >= 3 and argv[0] in ("elf", "rel"):
+        names, extra, undefined, rodata = [], [], [], b""
+        rest = iter(argv[2:])
+        for arg in rest:
+            if arg == "--section" and argv[0] == "elf":
+                name, _, flags = next(rest).partition("=")
+                extra.append((name, int(flags, 0)))
+            elif arg == "--rodata" and argv[0] == "rel":
+                rodata = next(rest).encode()
+            elif arg == "--undefined" and argv[0] == "rel":
+                undefined.append(next(rest))
+            else:
+                names.append(arg)
+        data = make_elf(names, extra) if argv[0] == "elf" else make_rel(names, undefined, rodata)
     elif len(argv) >= 3 and argv[0] == "pe":
         data = make_pe(argv[2:])
     elif len(argv) >= 2 and argv[0] == "ar":

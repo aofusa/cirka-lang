@@ -6,6 +6,7 @@ library only; nothing is executed.
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
+    python3 -I scripts/check-cross-artifacts.py linux DIR [--readelf PATH]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
@@ -141,6 +142,46 @@ first few other units are named by target.name and package_id. The binary's
 message must be there and not fresh, or nothing was linked again. The line
 says that cargo rebuilt only the binary and how many other units were fresh.
 
+linux: DIR of `build-cross.sh linux` (FEAT-0347, R4; docs/design/23-distribution.md
+section 6.1 and 8.2), the layout of the archive: bin/cirka and
+lib/cirka/rt/x86_64-unknown-linux-gnu/{libcirka_rt.a, debug/, pic/, pic-debug/}.
+bin/cirka is an x86-64 ELF executable (64-bit little-endian, e_machine 0x3E,
+ET_EXEC, or ET_DYN for a position-independent one) whose section header table
+lies inside the file and has no debug information: no section whose name
+starts with `.debug_` or `.zdebug_` and which is not loaded (SHF_ALLOC clear),
+the linkers' own definition (the shipped cirka is built with
+`-C strip=debuginfo`, which keeps loaded sections: rustc's `.debug_gdb_scripts`
+is loaded, so it is fine; the symbol table stays for backtraces; sections are
+read by scripts/dist-scan.py's `elf_sections`). All the problems of the tree
+are reported, and the measured GLIBC, GLIBCXX and CXXABI maxima of bin/cirka
+are printed whatever else failed. Each of the four runtimes is an `ar` archive
+whose members (but the symbol and long-name tables) are ELF relocatable objects
+(ET_REL) for x86-64, and there is at least one. The four files differ pairwise,
+and each has the code that its flavour should have: the symbols `cirka_rt_init`
+and `cirka_rt_shutdown` (defined, in the symbol tables of the members) in the
+pic flavours and in no other, and the text `cirka debug runtime: ` (the debug
+runtime's `fail`; `debug-rt` has no exported symbol of its own, so this string
+is its marker) in the debug flavours and in no other. The largest GLIBC_2.x,
+GLIBCXX_3.4.x and CXXABI_1.3.x that bin/cirka needs (the entries of its version
+needs, `.gnu.version_r`; not the versions it defines) are read by
+scripts/dist-scan.py's own reader (`Readelf.needs`, `needs_problems` and
+`elf_shape_problem`, loaded by path, not copied) and printed with the largest
+GCC_ one (information only); the check fails above GLIBC_2.34, GLIBCXX_3.4.30
+and CXXABI_1.3.13 (the floor of 23 section 6.1; versions compare numerically,
+component by component), naming the version and, for GLIBC, the symbols that
+need it, and it fails on any other name that starts with GLIBC_, GLIBCXX_ or
+CXXABI_ (GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later, GLIBC_PRIVATE,
+CXXABI_TM_1, ...). It fails when `readelf` is missing (`--readelf PATH`
+names it). There is no achc and no commit.txt
+check: the Linux image builds neither into the archive.
+
+windows-mingw also checks DIR/rt/ when there is one (`build-cross.sh
+windows-mingw --runtime`): rt/x86_64-pc-windows-msvc/cirka_rt.lib and
+debug/cirka_rt.lib, the runtime that the products ship, must both be there,
+each an `ar` archive of COFF objects for x86-64 (a regular COFF header or the
+big-object header; the linker members are skipped), and the two must differ.
+Without rt/ nothing is checked.
+
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
 DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
 `.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
@@ -178,12 +219,20 @@ for each problem.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
+
+# This script loads other files by path (scripts/dist-scan.py and, in the
+# self-test, tests/dist/make_inputs.py): none of them may leave a __pycache__
+# in the checkout.
+sys.dont_write_bytecode = True
 
 # DLLs that a bare Windows does not have (the Visual C++ redistributable
 # package installs them), and the dynamic universal C runtime. The C runtime
@@ -2046,6 +2095,337 @@ def check_mingw_tests(root, list_path):
     return results
 
 
+
+# ---------------------------------------------------------------- windows-mingw rt/
+
+MSVC_TRIPLE = "x86_64-pc-windows-msvc"
+
+
+def msvc_member_problem(data):
+    """The msvc runtime is made of objects that the linker takes whole: regular
+    COFF objects, or big-object ones (`0x0000 0xFFFF`, version 2 or more). A
+    short import object (version 0) or an anonymous LTCG object (version 1)
+    starts the same way and holds no code of the runtime. The text of the
+    first such member, or None. (The mingw import libraries are not held to
+    this: `coff_machine` reads both forms for them.)"""
+    for name, payload in archive_members(data):
+        if name in ("/", "//") or name.startswith("/<"):
+            continue
+        if payload[:4] == b"\0\0\xff\xff":
+            version = u16(payload, 4)
+            if version < 2:
+                kind = "a short import object" if version == 0 else "an anonymous object"
+                return f"member {name!r} is {kind} (version {version}), not a COFF object of the runtime"
+    return None
+
+
+def check_msvc_runtime(root):
+    """DIR/rt/ of `build-cross.sh windows-mingw --runtime`, when there is one:
+    the release and debug `cirka_rt.lib` of the msvc triple, which the
+    products ship. Each is an `ar` archive of COFF objects for x86-64, and
+    the two differ. (path, error or None, note) for each; nothing without rt/."""
+    rt = os.path.join(root, "rt")
+    if not os.path.lexists(rt):
+        return []
+    base = os.path.join(rt, MSVC_TRIPLE)
+    results = []
+    datas = {}
+    for label, rel in (("release", "cirka_rt.lib"), ("debug", os.path.join("debug", "cirka_rt.lib"))):
+        path = os.path.join(base, rel)
+        if not os.path.isfile(path):
+            results.append((path, f"missing (the {label} msvc runtime)", None))
+            continue
+        try:
+            data = read(path)
+            if not data.startswith(b"!<arch>\n"):
+                raise Bad("not an archive (no `!<arch>` header)")
+            n = check_coff_archive(data)
+            problem = msvc_member_problem(data)
+            if problem:
+                raise Bad(problem)
+        except Bad as e:
+            results.append((path, f"{label}: {e}", None))
+            continue
+        datas[label] = data
+        results.append((path, None, f"{label}: archive, {len(data)} bytes, {n} COFF members for x86-64"))
+    if len(datas) == 2 and datas["release"] == datas["debug"]:
+        results.append((os.path.join(base, "debug", "cirka_rt.lib"), "the same bytes as the release runtime", None))
+    return results
+
+
+# ---------------------------------------------------------------- linux
+
+LINUX_TRIPLE = "x86_64-unknown-linux-gnu"
+# The flavours of the runtime of docker/Dockerfile.linux, as directories of
+# lib/cirka/rt/<triple>/ (23 section 8.2; find_runtime and find_pic_runtime
+# read them): release is the triple's own directory.
+LINUX_FLAVOURS = ("", "debug", "pic", "pic-debug")
+ELF_MACHINE_X86_64 = 62
+ET_REL, ET_EXEC, ET_DYN = 1, 2, 3
+# Tables of a GNU `ar` archive that are not objects.
+AR_TABLES = ("/", "//", "/SYM64/")
+
+_dist_scan = []
+
+
+def dist_scan():
+    """scripts/dist-scan.py, loaded by path (under `python3 -I` the directory
+    of this script is not on sys.path): its ELF reader is not copied."""
+    if not _dist_scan:
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            "dist_scan", os.path.join(here, "dist-scan.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _dist_scan.append(module)
+    return _dist_scan[0]
+
+
+def elf_machine_problem(data, types):
+    """Why `data` is not a 64-bit little-endian ELF of one of `types` for
+    x86-64 (None when it is)."""
+    if data[:4] != b"\x7fELF":
+        return "not an ELF file"
+    if len(data) < 64:
+        return "the ELF header is cut short"
+    if data[4] != 2 or data[5] != 1:
+        return "not a 64-bit little-endian ELF"
+    etype, machine = struct.unpack_from("<HH", data, 16)
+    if machine != ELF_MACHINE_X86_64:
+        return f"ELF for machine {machine:#06x}, expected x86-64 ({ELF_MACHINE_X86_64:#06x})"
+    if etype not in types:
+        return f"ELF of type {etype}, expected {' or '.join(str(t) for t in types)}"
+    return None
+
+
+def version_names(n):
+    """The largest versions of a `Needs` (scripts/dist-scan.py) as the text of a
+    note."""
+    ds = dist_scan()
+    parts = []
+    for prefix, found in (("GLIBC", n.glibc), ("GLIBCXX", n.glibcxx), ("CXXABI", n.cxxabi)):
+        if found is not None:
+            parts.append(f"{prefix}_{ds.dotted(found)}")
+    return ", ".join(parts) if parts else "no GLIBC, GLIBCXX or CXXABI version"
+
+
+def glibc_symbols(readelf, path, version, limit=12):
+    """The names of the dynamic symbols that `readelf --dyn-syms` says are of
+    GLIBC_<version> (up to `limit`): for the decision that 23 section 6.1 asks
+    FEAT-0347 to write down. Empty when they cannot be read."""
+    ds = dist_scan()
+    env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
+    try:
+        r = subprocess.run(
+            [readelf.resolve(), "--dyn-syms", "--wide", path],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=env,
+            timeout=ds.READELF_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired, ds.Usage):
+        return []
+    names = []
+    tag = "@GLIBC_" + ds.dotted(version)
+    for line in r.stdout.decode("ascii", "replace").split("\n"):
+        for word in line.split():
+            if word.endswith(tag):
+                name = word.split("@", 1)[0]
+                if name and name not in names:
+                    names.append(name)
+    return names[:limit]
+
+
+SHF_ALLOC = 2
+# The symbols that only the library flavours (--cfg cirka_lib) define: the C API
+# of crates/cirka-runtime/src/library.rs.
+LIB_SYMBOLS = ("cirka_rt_init", "cirka_rt_shutdown")
+# The debug runtime (feature debug-rt) has no exported symbol of its own; this
+# text of its `fail` (crates/cirka-runtime/src/debug.rs) is in its objects only.
+DEBUG_MARK = b"cirka debug runtime: "
+
+
+def debug_sections(data):
+    """The names of the sections that are debug information: `.debug_*` or
+    `.zdebug_*` and not loaded (SHF_ALLOC clear), which is the linkers' own
+    definition. A loaded `.debug_gdb_scripts`, which rustc puts into every
+    linux-gnu executable, is not."""
+    found = []
+    for name, flags in dist_scan().elf_sections(data):
+        if name.startswith((b".debug_", b".zdebug_")) and not flags & SHF_ALLOC:
+            text = name.decode("ascii", "replace")
+            if text not in found:
+                found.append(text)
+    return found
+
+
+def check_linux_exe(path, readelf):
+    """DIR/bin/cirka: an x86-64 ELF executable, whose section header table is
+    sound, with no debug information, and with the largest GLIBC, GLIBCXX and
+    CXXABI versions it needs (which must not pass the floor of 23 section 6.1).
+    Raises Bad, with every problem that was found in one message (and the
+    measured versions, when they could be read: they are printed whatever
+    else failed), or returns the note."""
+    ds = dist_scan()
+    data = read(path)
+    problem = elf_machine_problem(data, (ET_EXEC, ET_DYN))
+    if problem:
+        raise Bad(problem)
+    problems = []
+    problem = ds.elf_shape_problem(data)
+    if problem:
+        problems.append(problem)
+    debug = debug_sections(data)
+    if debug:
+        shown = ", ".join(debug[:4]) + (", ..." if len(debug) > 4 else "")
+        problems.append(
+            f"has debug information (sections {shown}): the shipped cirka is built "
+            "with strip=debuginfo (23 section 9.1)"
+        )
+    measured = None
+    try:
+        needs = readelf.needs(path)
+        err = needs.error
+    except ds.Usage as e:
+        err = str(e)
+    if err:
+        problems.append(f"cannot read the versions it needs: {err}")
+    else:
+        measured = version_names(needs)
+        for kind, text in ds.needs_problems(needs):
+            if kind == "glibc":
+                symbols = glibc_symbols(readelf, path, needs.glibc)
+                text += f"; symbols: {', '.join(symbols)}" if symbols else ""
+            problems.append(text)
+    if problems:
+        tail = f" [measured: {measured}]" if measured else ""
+        raise Bad("; ".join(problems) + tail)
+    gcc = f"; largest GCC_{ds.dotted(needs.gcc)} (information only)" if needs.gcc else ""
+    return (
+        f"ELF x86-64 executable, {len(data)} bytes, no debug sections, needs at most {measured} "
+        f"(limits GLIBC_{ds.dotted(ds.GLIBC_MAX)}, GLIBCXX_{ds.dotted(ds.GLIBCXX_MAX)}, "
+        f"CXXABI_{ds.dotted(ds.CXXABI_MAX)}{gcc})"
+    )
+
+
+def elf_defined_symbols(data):
+    """The names of the global and weak symbols that the symbol table (.symtab)
+    of an ELF object defines. Raises Bad when the table cannot be read."""
+    ds = dist_scan()
+    h = ds.elf_header(data)
+    if h is None or h[0] != 2 or h[1] != "<":
+        raise Bad("the ELF header is cut short or is not 64-bit little-endian")
+    _cls, _e, _etype, shoff, shentsize, shnum, _strndx = h
+    if shentsize < 64 or shoff == 0 or shoff + shnum * shentsize > len(data):
+        raise Bad("the section header table is missing or goes past the end of the object")
+    names = set()
+    for i in range(shnum):
+        _n, typ, _f, _a, off, size, link, _i, _al, entsize = struct.unpack_from(
+            "<IIQQQQIIQQ", data, shoff + i * shentsize
+        )
+        if typ != 2:  # SHT_SYMTAB
+            continue
+        if entsize != 24 or link >= shnum or off + size > len(data):
+            raise Bad("the symbol table cannot be read")
+        _n2, _t2, _f2, _a2, stroff, strsize, *_rest = struct.unpack_from(
+            "<IIQQQQ", data, shoff + link * shentsize
+        )
+        if stroff + strsize > len(data):
+            raise Bad("the string table of the symbols goes past the end of the object")
+        strtab = data[stroff : stroff + strsize]
+        for j in range(size // 24):
+            name, info, _other, shndx, _value, _sz = struct.unpack_from("<IBBHQQ", data, off + j * 24)
+            if shndx == 0 or info >> 4 not in (1, 2):  # undefined, or not global or weak
+                continue
+            end = strtab.find(b"\0", name)
+            names.add(strtab[name : end if end >= 0 else len(strtab)].decode("ascii", "replace"))
+    return names
+
+
+def check_elf_archive(path):
+    """A runtime archive of the Linux image: an `ar` archive whose members,
+    the tables aside, are ELF relocatable objects for x86-64. Raises Bad;
+    returns (note, defined, debug_marked): the global symbols the members
+    define, and whether a member holds DEBUG_MARK."""
+    data = read(path)
+    if not data.startswith(b"!<arch>\n"):
+        raise Bad("not an archive (no `!<arch>` header)")
+    objects = 0
+    defined = set()
+    marked = False
+    for name, payload in archive_members(data):
+        if name in AR_TABLES:
+            continue
+        problem = elf_machine_problem(payload, (ET_REL,))
+        if problem:
+            raise Bad(f"member {name!r}: {problem}")
+        try:
+            defined |= elf_defined_symbols(payload)
+        except Bad as e:
+            raise Bad(f"member {name!r}: {e}")
+        marked = marked or DEBUG_MARK in payload
+        objects += 1
+    if not objects:
+        raise Bad("no object member")
+    return f"archive, {len(data)} bytes, {objects} ELF objects for x86-64", defined, marked
+
+
+def flavour_problems(label, defined, marked):
+    """What is wrong with the code of a runtime for its flavour: the library
+    symbols in the pic flavours only, the debug runtime's text in the debug
+    flavours only."""
+    problems = []
+    pic = label.startswith("pic")
+    debug = label.endswith("debug")
+    for symbol in LIB_SYMBOLS:
+        if pic and symbol not in defined:
+            problems.append(f"does not define {symbol} (the library flavours do)")
+        if not pic and symbol in defined:
+            problems.append(f"defines {symbol} (only the pic flavours do)")
+    if debug and not marked:
+        problems.append(f"lacks the text {DEBUG_MARK.decode()!r} (the debug flavours have it)")
+    if not debug and marked:
+        problems.append(f"holds the text {DEBUG_MARK.decode()!r} (only the debug flavours do)")
+    return problems
+
+
+def check_linux(root, readelf_path=None):
+    """DIR of `build-cross.sh linux`: (path, error or None, note) for
+    bin/cirka and each of the four runtimes. Every problem of the tree is
+    reported."""
+    readelf = dist_scan().Readelf(readelf_path)
+    results = []
+    exe = os.path.join(root, "bin", "cirka")
+    try:
+        results.append((exe, None, check_linux_exe(exe, readelf)))
+    except Bad as e:
+        results.append((exe, str(e), None))
+    base = os.path.join(root, "lib", "cirka", "rt", LINUX_TRIPLE)
+    seen = []  # (label, bytes) of the runtimes read so far
+    for flavour in LINUX_FLAVOURS:
+        path = os.path.join(base, flavour, "libcirka_rt.a")
+        label = flavour or "release"
+        if not os.path.isfile(path):
+            results.append((path, f"missing (the {label} runtime)", None))
+            continue
+        try:
+            note, defined, marked = check_elf_archive(path)
+            problems = flavour_problems(label, defined, marked)
+            data = read(path)
+            for other, other_data in seen:
+                if data == other_data:
+                    problems.append(f"the same bytes as the {other} runtime")
+                    break
+            seen.append((label, data))
+            if problems:
+                raise Bad("; ".join(problems))
+            results.append((path, None, f"{label}: {note}"))
+        except Bad as e:
+            results.append((path, f"{label}: {e}", None))
+    return results
+
+
 def self_test():
     """The classifier on known names; returns the number of failures."""
     failed = 0
@@ -2884,6 +3264,278 @@ def self_test():
     expect("commit.txt is no hash", "FAIL commit.txt: is not a short commit hash" in got, True)
     got = commit_dir(b"a1f231c3\n", None)
     expect("no achc", "FAIL commit.txt: cannot look for the commit in achc.exe" in got, True)
+
+    # windows-mingw rt/ (FEAT-0347, R4): the msvc runtime the products ship.
+    def coff_obj(big=False, machine=PE_MACHINE_X86_64, tag=b""):
+        if big:  # Sig1 0, Sig2 0xFFFF, Version 2, Machine
+            return b"\0\0\xff\xff" + struct.pack("<HH", 2, machine) + b"\0" * 20 + tag
+        return struct.pack("<H", machine) + b"\0" * 18 + tag
+
+    def coff_lib(tag, big=False, machine=PE_MACHINE_X86_64):
+        return ar([("/", b"\0\0\0\0"), ("//", b"\0\0"), ("a.obj/", coff_obj(False, machine, tag)), ("b.obj/", coff_obj(big, machine, tag))])
+
+    def msvc_dir(release, debug, none=False):
+        with tempfile.TemporaryDirectory() as d:
+            if not none:
+                for rel, data in (("cirka_rt.lib", release), (os.path.join("debug", "cirka_rt.lib"), debug)):
+                    if data is None:
+                        continue
+                    path = os.path.join(d, "rt", MSVC_TRIPLE, rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "wb") as f:
+                        f.write(data)
+            lines = []
+            for path, err, ok in check_msvc_runtime(d):
+                rel = os.path.relpath(path, d)
+                lines.append(f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}")
+            return "\n".join(lines)
+
+    got = msvc_dir(coff_lib(b"r"), coff_lib(b"d", big=True))
+    expect("msvc runtime good pair (regular and big-object headers)", "FAIL" not in got and got.count("ok   ") == 2, True)
+    expect("msvc runtime without rt/", msvc_dir(None, None, none=True), "")
+    got = msvc_dir(coff_lib(b"r"), None)
+    expect("msvc runtime without the debug one", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: missing (the debug msvc runtime)" in got, True)
+    gnu = ar([("/", b"\0\0\0\0"), ("rt.o/", b"\x7fELF\x02\x01\x01" + b"\0" * 40)])
+    got = msvc_dir(gnu, coff_lib(b"d"))
+    expect("msvc runtime as a GNU/ELF archive", "FAIL rt/x86_64-pc-windows-msvc/cirka_rt.lib: release: 1 members not for x86-64" in got, True)
+    got = msvc_dir(coff_lib(b"r"), gnu)
+    expect("msvc debug runtime as a GNU/ELF archive", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: debug: 1 members not for x86-64" in got, True)
+    got = msvc_dir(coff_lib(b"r", machine=0xAA64), coff_lib(b"d"))
+    expect("msvc runtime for another machine", "release: 2 members not for x86-64" in got, True)
+    # Short import objects (version 0) and anonymous objects (version 1) start
+    # with 0x0000 0xFFFF like a big object but are no objects of the runtime.
+    def version_lib(version):
+        obj = b"\0\0\xff\xff" + struct.pack("<HH", version, PE_MACHINE_X86_64) + b"\0" * 20
+        return ar([("/", b"\0\0\0\0"), ("//", b"\0\0"), ("a.obj/", coff_obj()), ("imp.obj/", obj)])
+
+    for version, kind in ((0, "a short import object"), (1, "an anonymous object"), (2, None)):
+        got = msvc_dir(version_lib(version), coff_lib(b"d"))
+        if kind:
+            expect(
+                f"msvc runtime with {kind}",
+                f"FAIL rt/x86_64-pc-windows-msvc/cirka_rt.lib: release: member 'imp.obj/' is {kind} (version {version})" in got,
+                True,
+            )
+        else:
+            expect("msvc runtime with a big-object member of version 2", "FAIL" not in got, True)
+    got = msvc_dir(coff_lib(b"r"), ar([("/", b"\0\0\0\0"), ("s0.obj/", b"\0\0\xff\xff" + struct.pack("<HH", 0, PE_MACHINE_X86_64) + b"\0" * 20)]))
+    expect("msvc debug runtime made of import objects", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: debug: member 's0.obj/' is a short import object" in got, True)
+    same = coff_lib(b"same")
+    got = msvc_dir(same, same)
+    expect("msvc runtime identical files", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: the same bytes as the release runtime" in got, True)
+    got = msvc_dir(b"not an archive", coff_lib(b"d"))
+    expect("msvc runtime that is no archive", "release: not an archive" in got, True)
+
+    # linux (FEAT-0347, R4): bin/cirka and the four runtimes. The ELF files
+    # are those of tests/dist/make_inputs.py (R2's helper for dist-scan.py).
+    linux_readelf = shutil.which("readelf")
+    if linux_readelf is None:
+        failed += 1
+        print("FAIL self-test linux: readelf is not found (the check needs it, as the self-test does)")
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        mi_spec = importlib.util.spec_from_file_location(
+            "make_inputs", os.path.join(here, "..", "tests", "dist", "make_inputs.py")
+        )
+        make_inputs = importlib.util.module_from_spec(mi_spec)
+        mi_spec.loader.exec_module(make_inputs)
+
+        def elf_bytes(names=(), etype=None, machine=None, extra=(), shoff=None):
+            data = bytearray(make_inputs.make_elf(list(names), list(extra)))
+            if etype is not None:
+                struct.pack_into("<H", data, 16, etype)
+            if machine is not None:
+                struct.pack_into("<H", data, 18, machine)
+            if shoff is not None:
+                struct.pack_into("<Q", data, 0x28, shoff)
+            return bytes(data)
+
+        def elf_ar(objects):
+            return ar([("/", b"\0\0\0\0")] + [(f"o{i}.o/", o) for i, o in enumerate(objects)])
+
+        def rt_ar(flavour, defined=None, marked=None):
+            # The archive of a flavour, as the runtime builds have it: the library
+            # symbols in the pic flavours, the debug text in the debug flavours.
+            pic, debug = flavour.startswith("pic"), flavour.endswith("debug")
+            names = ["cirka_main", "cirka_panic"]
+            if (defined if defined is not None else pic):
+                names += list(LIB_SYMBOLS)
+            text = b"rodata " + flavour.encode() + (DEBUG_MARK if (marked if marked is not None else debug) else b"")
+            return elf_ar([make_inputs.make_rel(names, ["malloc"], text), make_inputs.make_rel(["helper"])])
+
+        def linux_dir(exe, archives=None, skip=(), readelf=None):
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "bin"))
+                with open(os.path.join(d, "bin", "cirka"), "wb") as f:
+                    f.write(exe)
+                for flavour in LINUX_FLAVOURS:
+                    if flavour in skip:
+                        continue
+                    sub = os.path.join(d, "lib", "cirka", "rt", LINUX_TRIPLE, flavour)
+                    os.makedirs(sub)
+                    with open(os.path.join(sub, "libcirka_rt.a"), "wb") as f:
+                        f.write((archives or {}).get(flavour, rt_ar(flavour or "release")))
+                lines = []
+                for path, err, ok in check_linux(d, readelf):
+                    rel = os.path.relpath(path, d)
+                    lines.append(f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}")
+                return "\n".join(lines)
+
+        at_floor = elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30"])
+        got = linux_dir(at_floor)
+        expect("linux good tree", "FAIL" not in got and got.count("ok   ") == 5, True)
+        expect("linux prints the measured maximum", "needs at most GLIBC_2.34, GLIBCXX_3.4.30" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.4", "GLIBC_2.17"]))
+        expect("linux compares versions by number", "FAIL" not in got and "needs at most GLIBC_2.17" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.4", "GLIBCXX_3.4.4"]))
+        expect(
+            "linux GLIBC_2.4 and GLIBCXX_3.4.4 are below the floor (numeric order)",
+            "FAIL" not in got and "needs at most GLIBC_2.4, GLIBCXX_3.4.4" in got,
+            True,
+        )
+        got = linux_dir(at_floor, skip=("pic-debug",))
+        expect("linux missing flavour", "FAIL lib/cirka/rt/x86_64-unknown-linux-gnu/pic-debug/libcirka_rt.a: missing" in got and got.count("FAIL") == 1, True)
+        got = linux_dir(at_floor, skip=("",))
+        expect("linux missing release runtime", "FAIL lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a: missing (the release runtime)" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34"], machine=183))
+        expect("linux exe for another machine", "FAIL bin/cirka: ELF for machine 0x00b7, expected x86-64" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34"], etype=ET_REL))
+        expect("linux exe is an object", "FAIL bin/cirka: ELF of type 1, expected 2 or 3" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34"], shoff=10**6))
+        expect(
+            "linux exe with a bad e_shoff",
+            "FAIL bin/cirka: a section header table that goes past the end of the file" in got,
+            True,
+        )
+        # Debug information in the compiler: a `.debug_*` or compressed
+        # `.zdebug_*` section that is not loaded fails (the build strips it; the
+        # symbol table stays). A loaded one is not debug information: rustc puts
+        # `.debug_gdb_scripts` (SHF_ALLOC) into every linux-gnu executable.
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30"], extra=[(".debug_gdb_scripts", SHF_ALLOC)]))
+        expect("linux exe with a loaded .debug_gdb_scripts passes", "FAIL" not in got and "no debug sections" in got, True)
+        debug_exe = elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30"], extra=[(".debug_info", 0)])
+        got = linux_dir(debug_exe)
+        expect("linux exe with an unloaded .debug_info", "FAIL bin/cirka: has debug information (sections .debug_info)" in got, True)
+        expect("linux prints the maxima when the debug check fails", "[measured: GLIBC_2.34, GLIBCXX_3.4.30]" in got, True)
+        zdebug_exe = elf_bytes(["GLIBC_2.34"], extra=[(".zdebug_info", 0), (".debug_gdb_scripts", SHF_ALLOC)])
+        got = linux_dir(zdebug_exe)
+        expect("linux exe with an unloaded .zdebug_info", "FAIL bin/cirka: has debug information (sections .zdebug_info)" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.35"], extra=[(".debug_line", 0)]))
+        expect(
+            "linux reports every problem of bin/cirka",
+            "has debug information" in got and "needs GLIBC_2.35 (the floor is 2.34)" in got and "[measured: GLIBC_2.35]" in got,
+            True,
+        )
+        expect("linux exe without debug sections says so", "no debug sections" in linux_dir(at_floor), True)
+        got = linux_dir(b"MZ not an elf")
+        expect("linux exe is no ELF", "FAIL bin/cirka: not an ELF file" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.35"]))
+        expect("linux exe needing GLIBC_2.35", "FAIL bin/cirka: needs GLIBC_2.35 (the floor is 2.34)" in got and "[measured: GLIBC_2.35]" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.31"]))
+        expect("linux exe needing GLIBCXX_3.4.31", "FAIL bin/cirka: needs GLIBCXX_3.4.31 (the floor is 3.4.30)" in got, True)
+        # The version names of 23 section 6.1: the CXXABI ceiling and the refused
+        # names, whatever else the file needs.
+        for label, names, want, stays in (
+            ("GLIBC_ABI_DT_RELR", ["GLIBC_2.34", "GLIBC_ABI_DT_RELR"], "needs GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later", "[measured: GLIBC_2.34]"),
+            ("GLIBC_PRIVATE", ["GLIBC_2.17", "GLIBC_PRIVATE"], "needs GLIBC_PRIVATE, a version name that is not numbered", "[measured: GLIBC_2.17]"),
+            ("CXXABI_1.3.14", ["GLIBC_2.34", "CXXABI_1.3.14"], "needs CXXABI_1.3.14 (the floor is 1.3.13)", "CXXABI_1.3.14]"),
+            ("CXXABI_TM_1", ["CXXABI_1.3.13", "CXXABI_TM_1"], "needs CXXABI_TM_1, a version name that is not numbered", "CXXABI_1.3.13]"),
+            ("CXXABI_FLOAT128", ["CXXABI_FLOAT128"], "needs CXXABI_FLOAT128, a version name that is not numbered", "no GLIBC, GLIBCXX or CXXABI version]"),
+            ("GLIBCXX_DEBUG_MESSAGE_LENGTH", ["GLIBCXX_3.4", "GLIBCXX_DEBUG_MESSAGE_LENGTH"], "needs GLIBCXX_DEBUG_MESSAGE_LENGTH, a version name", "GLIBCXX_3.4]"),
+            # A suffix after the numbers is not a numbered version: a search for
+            # the numbers would read GLIBC_2.17 and pass it.
+            ("GLIBC_2.17a", ["GLIBC_2.17a"], "needs GLIBC_2.17a, a version name that is not numbered", "no GLIBC, GLIBCXX or CXXABI version]"),
+            # A fourth number above the ceiling (built from pieces: four
+            # dot-separated numbers would trip the pre-push scan).
+            ("GLIBCXX_3.4.30 with a fourth number", ["GLIBC_2.34", "GLIBCXX_3.4.30" + ".1"], "needs GLIBCXX_3.4.30" + ".1 (the floor is 3.4.30)", "GLIBCXX_3.4.30" + ".1]"),
+        ):
+            got = linux_dir(elf_bytes(names))
+            expect(f"linux exe needing {label}", want in got, True)
+            expect(f"linux exe needing {label} prints the maxima", stays in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30", "CXXABI_1.3.13"]))
+        expect("linux exe at the CXXABI_1.3.13 ceiling", "FAIL" not in got and "needs at most GLIBC_2.34, GLIBCXX_3.4.30, CXXABI_1.3.13" in got, True)
+        got = linux_dir(elf_bytes(["CXXABI_1.3.9", "CXXABI_1.3.13", "CXXABI_1.3.2"]))
+        expect("linux CXXABI versions compare by number", "FAIL" not in got and "needs at most CXXABI_1.3.13" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.4", "GLIBC_2.34"]))
+        expect("linux GLIBC_2.4 with GLIBC_2.34 gives 2.34", "FAIL" not in got and "needs at most GLIBC_2.34 (" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GCC_3.0", "GCC_4.2.0", "GCC_12.0.0"]))
+        expect("linux prints the largest GCC_ as information", "FAIL" not in got and "largest GCC_12.0.0 (information only)" in got, True)
+        # A fake readelf whose output has a version definition section that
+        # defines GLIBC_2.99 (and a name of the definition's parent): only the
+        # version needs count.
+        fake_text = (
+            "Version definition section '.gnu.version_d' contains 2 entries:\n"
+            " Addr: 0x0000000000000000  Offset: 0x000040  Link: 3 (.dynstr)\n"
+            "  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libx.so\n"
+            "  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GLIBC_2.99\n"
+            "\n"
+            "Version needs section '.gnu.version_r' contains 1 entry:\n"
+            " Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n"
+            "  000000: Version: 1  File: libc.so.6  Cnt: 2\n"
+            "  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 3\n"
+            "  0x0020:   Name: GLIBC_2.34  Flags: none  Version: 2\n"
+        )
+        with tempfile.TemporaryDirectory() as fake_dir:
+            fake = os.path.join(fake_dir, "readelf")
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\ncat <<'EOF'\n" + fake_text + "EOF\n")
+            os.chmod(fake, 0o755)
+            got = linux_dir(at_floor, readelf=fake)
+            expect(
+                "linux version definitions do not count",
+                "FAIL" not in got and "needs at most GLIBC_2.34 (" in got and "2.99" not in got,
+                True,
+            )
+            # The reader fails closed: bin/cirka has a .gnu.version_r section, so
+            # the output must show it (FEAT-0347 R4 fix round 3).
+            for label, text, want in (
+                ("a translated header", fake_text.replace("Version needs section", "Versionsbedarf"), "no 'Version needs section' header"),
+                ("no output", "", "no 'Version needs section' header"),
+                ("a Cnt above the Name lines", fake_text.replace("Cnt: 2", "Cnt: 3"), "says Cnt: 3 and has 2 Name lines"),
+                ("a Cnt below the Name lines", fake_text.replace("Cnt: 2", "Cnt: 1"), "says Cnt: 1 and has 2 Name lines"),
+                ("a Name index line", fake_text + "  0x0030:   Name index: 99  Flags: none  Version: 4\n", "Name index line"),
+            ):
+                with open(fake, "w") as f:
+                    f.write("#!/bin/sh\ncat <<'EOF'\n" + text + "EOF\n")
+                got = linux_dir(at_floor, readelf=fake)
+                expect(
+                    f"linux fails closed on {label}",
+                    "FAIL bin/cirka: " in got and "readelf's version needs are not recognised" in got and want in got,
+                    True,
+                )
+        got = linux_dir(at_floor, readelf="/nonexistent/readelf")
+        expect("linux with no readelf", "FAIL bin/cirka: cannot read the versions it needs" in got, True)
+        got = linux_dir(at_floor, archives={"pic": elf_ar([elf_bytes(etype=ET_REL, machine=183)])})
+        expect("linux runtime of another machine", "pic: member 'o0.o/': ELF for machine 0x00b7" in got, True)
+        got = linux_dir(at_floor, archives={"debug": elf_ar([elf_bytes()])})
+        expect("linux runtime of a shared object", "debug: member 'o0.o/': ELF of type 3, expected 1" in got, True)
+        got = linux_dir(at_floor, archives={"": b"not an archive"})
+        expect("linux runtime is no archive", "release: not an archive" in got, True)
+        got = linux_dir(at_floor, archives={"pic-debug": ar([("/", b"\0\0\0\0")])})
+        expect("linux runtime with no object", "pic-debug: no object member" in got, True)
+        got = linux_dir(at_floor, archives={"": ar([("/", b"\0\0\0\0"), ("x.txt/", b"hello world!")])})
+        expect("linux runtime with a member that is no ELF", "release: member 'x.txt/': not an ELF file" in got, True)
+        # The four runtimes are told apart.
+        one = rt_ar("release")
+        got = linux_dir(at_floor, archives={"debug": one, "pic": one, "pic-debug": one, "": one})
+        expect(
+            "linux one archive under all four names",
+            got.count("the same bytes as the release runtime") == 3 and got.count("FAIL") >= 3,
+            True,
+        )
+        expect("linux one archive under all four names fails the flavours", "pic: does not define cirka_rt_init" in got, True)
+        got = linux_dir(at_floor, archives={"pic": rt_ar("pic", defined=False)})
+        expect(
+            "linux pic runtime without the library symbols",
+            "pic: does not define cirka_rt_init (the library flavours do); does not define cirka_rt_shutdown" in got,
+            True,
+        )
+        got = linux_dir(at_floor, archives={"debug": rt_ar("debug", defined=True)})
+        expect("linux debug runtime with the library symbols", "debug: defines cirka_rt_init (only the pic flavours do)" in got, True)
+        got = linux_dir(at_floor, archives={"pic-debug": rt_ar("pic-debug", marked=False)})
+        expect("linux pic-debug runtime without the debug text", "pic-debug: lacks the text 'cirka debug runtime: '" in got, True)
+        got = linux_dir(at_floor, archives={"": rt_ar("release", marked=True)})
+        expect("linux release runtime with the debug text", "release: holds the text 'cirka debug runtime: '" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -2895,7 +3547,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "os",
-        choices=["windows", "windows-mingw", "macos", "sdl3", "moltenvk"],
+        choices=["windows", "windows-mingw", "macos", "linux", "sdl3", "moltenvk"],
         help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
     )
     ap.add_argument("dir")
@@ -2907,6 +3559,10 @@ def main(argv):
     )
     ap.add_argument(
         "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
+    )
+    ap.add_argument(
+        "--readelf",
+        help="linux: the readelf to run (default: the first on PATH); the check fails when there is none",
     )
     ap.add_argument(
         "--no-commit-check",
@@ -2921,13 +3577,26 @@ def main(argv):
         ap.error("--runtime is for macos only")
     if args.list and args.os != "windows-mingw":
         ap.error("--list is for windows-mingw only")
+    if args.readelf and args.os != "linux":
+        ap.error("--readelf is for linux only")
+    if args.os == "linux":
+        if args.tests or args.runtime:
+            ap.error("linux takes no --tests or --runtime (its runtimes are always checked)")
+        bad = 0
+        for path, err, ok in check_linux(args.dir, args.readelf):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os == "windows-mingw":
         if not args.list:
             ap.error("windows-mingw needs --list <the list of programs>")
         if args.tests or args.runtime:
             ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
         bad = 0
-        for path, err, ok in check_mingw_compilers(args.dir) + ([] if args.no_commit_check else [check_commit(args.dir, "achc.exe")]) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list):
+        for path, err, ok in check_mingw_compilers(args.dir) + ([] if args.no_commit_check else [check_commit(args.dir, "achc.exe")]) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list) + check_msvc_runtime(args.dir):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")

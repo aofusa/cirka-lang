@@ -88,8 +88,11 @@
 #                            driver, from an
 #                            installation tree of the pinned llvm-mingw
 #                            (FEAT-0351, D2, unit 2; build-cross.sh
-#                            windows-mingw, no Microsoft file, and no --tests:
-#                            the matrix says tests=1 only for the artifact):
+#                            windows-mingw --runtime, no Microsoft file, and no
+#                            --tests: the matrix says tests=1 only for the
+#                            artifact; --runtime also outputs rt/, the msvc
+#                            runtime, which the checker checks and
+#                            scripts/dist-products.sh --from reads):
 #                            checked with check-cross-artifacts.py
 #                            windows-mingw --list and uploaded as
 #                            cross-windows-mingw-tests (the layout of
@@ -104,6 +107,17 @@
 #                            runtime's unit tests with gnullvm, which join
 #                            cross-windows-mingw-tests (unit 3b: that set has
 #                            the names of cross-windows-tests)
+#                            `linux` (not in `all`, 60 minutes) builds the Linux
+#                            cirka and the runtime for x86_64-unknown-linux-gnu
+#                            in four flavours (release, debug, pic, pic-debug)
+#                            on ubuntu:22.04 (FEAT-0347, R4; docker/Dockerfile.
+#                            linux, build-cross.sh linux, with no --runtime,
+#                            --tests or --sdk): checked with
+#                            check-cross-artifacts.py linux, which prints the
+#                            largest GLIBC_2.x and GLIBCXX_3.4.x that cirka
+#                            needs and fails above 2.34 and 3.4.30 (23 section
+#                            6.1), and uploaded in cross-linux (bin/cirka and
+#                            lib/cirka/rt/), the files of the linux products
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on
@@ -770,7 +784,7 @@ jobs:
       TARGET_OS: ${{ matrix.os }}
       # "1": also the runtime and the Windows test binaries (windows-tests).
       CROSS_TESTS: ${{ matrix.tests }}
-      # "1": the runtime alone (macos-runtime).
+      # "1": the runtime alone (macos-runtime); also windows-mingw (rt/, the msvc runtime).
       CROSS_RUNTIME: ${{ matrix.runtime }}
       # "bundled": the base image's SDK instead of the Open SDK, the default of
       # build-cross.sh (macos-bundled-sdk); empty: the script's default.
@@ -801,6 +815,12 @@ jobs:
             cat "$trial/facts/summary.txt" "$trial/facts/summary-i.txt" "$trial/facts/summary-ii.txt" 2>&1 \
               | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
             test -s "$trial/manifest-i.tsv" && test -s "$trial/manifest-ii.tsv" && test -d "$trial/bin-i" && test -d "$trial/bin-ii"
+            exit
+          fi
+          if [ "$TARGET_OS" = linux ]; then
+            # The Linux image (FEAT-0347, R4): bin/cirka, the four runtimes, and the glibc it needs.
+            python3 -I scripts/check-cross-artifacts.py linux "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
+              | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
             exit
           fi
           if [ "$TARGET_OS" = windows-mingw ]; then
