@@ -2285,7 +2285,7 @@ def check_linux_exe(path, readelf):
         )
     measured = None
     try:
-        needs = readelf.needs(path)
+        needs = readelf.needs(path, data)
         err = needs.error
     except ds.Usage as e:
         err = str(e)
@@ -3494,6 +3494,19 @@ def self_test():
                 ("a Cnt above the Name lines", fake_text.replace("Cnt: 2", "Cnt: 3"), "says Cnt: 3 and has 2 Name lines"),
                 ("a Cnt below the Name lines", fake_text.replace("Cnt: 2", "Cnt: 1"), "says Cnt: 1 and has 2 Name lines"),
                 ("a Name index line", fake_text + "  0x0030:   Name index: 99  Flags: none  Version: 4\n", "Name index line"),
+                (
+                    "a header that counts 2 entries and no File line",
+                    "Version needs section '.gnu.version_r' contains 2 entries:\n"
+                    " Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n",
+                    "the header says 2 entries and the section has 0 File lines",
+                ),
+                (
+                    "a header that counts 2 entries and one File line",
+                    fake_text.replace("contains 1 entry", "contains 2 entries").replace("Cnt: 2", "Cnt: 1").replace(
+                        "  0x0020:   Name: GLIBC_2.34  Flags: none  Version: 2\n", ""
+                    ),
+                    "the header says 2 entries and the section has 1 File lines",
+                ),
             ):
                 with open(fake, "w") as f:
                     f.write("#!/bin/sh\ncat <<'EOF'\n" + text + "EOF\n")

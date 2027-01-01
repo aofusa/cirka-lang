@@ -1037,7 +1037,7 @@ class Readelf:
                     raise Usage("readelf (binutils) is not found, and the tree holds an ELF file")
         return self.path
 
-    def needs(self, path):
+    def needs(self, path, data=None):
         """Needs(...) of an ELF file: the largest GLIBC_, GLIBCXX_ and CXXABI_
         versions it needs (tuples or None), the largest GCC_ one (information
         only), the names that start with GLIBC_, GLIBCXX_ or CXXABI_ but are
@@ -1055,8 +1055,14 @@ class Readelf:
         SHT_GNU_verneed, the output must have the `Version needs section`
         header, the `Name:` lines under each `File:` line must be as many as
         its `Cnt:`, and a `Name index:` line (binutils prints it for an
-        invalid name offset) is an error. A file without that section needs
-        no version, and its output is not held to any of this."""
+        invalid name offset) is an error. The header's own count (`contains N
+        entry/entries:`) must be there and equal the number of `File:` lines
+        under it (`contains 0 entries` with no `File:` line passes). A file
+        without that section needs no version, and its output is not held to
+        any of this.
+
+        `data` is the content of the file when the caller has it (it is then
+        not read a second time); with None the file is read here."""
         readelf = self.resolve()
         env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
         try:
@@ -1075,11 +1081,13 @@ class Readelf:
             return Needs(None, None, None, None, (), f"readelf failed (exit {r.returncode})")
         if r.stderr:
             return Needs(None, None, None, None, (), "readelf reported a problem with the file")
-        try:
-            with open(path, "rb") as f:
-                has_verneed = elf_has_verneed(f.read())
-        except OSError as e:
-            return Needs(None, None, None, None, (), f"cannot read the file: {e.strerror}")
+        if data is None:
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                return Needs(None, None, None, None, (), f"cannot read the file: {e.strerror}")
+        has_verneed = elf_has_verneed(data)
         maxima = {"GLIBC": None, "GLIBCXX": None, "CXXABI": None, "GCC": None}
         refused = []
         in_needs = False
@@ -1087,6 +1095,17 @@ class Readelf:
         saw_header = False
         declared = None  # the `Cnt:` of the `File:` line being read
         counted = 0  # the `Name:` lines under it
+        entries = None  # the count of the header of the section being read
+        files = 0  # the `File:` lines under that header
+
+        def section_unfinished():
+            # The error of a section whose `File:` lines are not its header's count.
+            if in_needs and has_verneed and entries is not None and files != entries:
+                return (
+                    f"readelf's version needs are not recognised: the header says "
+                    f"{entries} entries and the section has {files} File lines"
+                )
+            return None
 
         def unfinished():
             # The error of a `File:` line whose `Name:` lines are not `Cnt:`.
@@ -1099,16 +1118,28 @@ class Readelf:
 
         for line in r.stdout.decode("ascii", "replace").split("\n"):
             if line.startswith("Version needs section"):
-                problem = unfinished()
+                problem = unfinished() or section_unfinished()
                 if problem:
                     return Needs(None, None, None, None, (), problem)
                 in_needs = True
                 in_file = False
                 saw_header = True
                 declared = None
+                files = 0
+                count = re.search(r"\bcontains ([0-9]+) entr(?:y|ies):\s*$", line)
+                entries = int(count.group(1)) if count else None
+                if has_verneed and entries is None:
+                    return Needs(
+                        None,
+                        None,
+                        None,
+                        None,
+                        (),
+                        "readelf's version needs are not recognised: the 'Version needs section' header has no entry count",
+                    )
                 continue
             if line.startswith("Version "):  # another section: definitions, symbols
-                problem = unfinished()
+                problem = unfinished() or section_unfinished()
                 if problem:
                     return Needs(None, None, None, None, (), problem)
                 in_needs = False
@@ -1125,6 +1156,7 @@ class Readelf:
                 if problem:
                     return Needs(None, None, None, None, (), problem)
                 in_file = True
+                files += 1
                 cnt = re.search(r"\bCnt: ([0-9]+)\s*$", line)
                 declared = int(cnt.group(1)) if cnt else None
                 counted = 0
@@ -1145,7 +1177,7 @@ class Readelf:
                 maxima[v.group(1)] = ver if old is None or ver > old else old
             elif name.startswith(("GLIBC_", "GLIBCXX_", "CXXABI_")) and name not in refused:
                 refused.append(name)
-        problem = unfinished()
+        problem = unfinished() or section_unfinished()
         if problem:
             return Needs(None, None, None, None, (), problem)
         if has_verneed and not saw_header:
@@ -1204,7 +1236,7 @@ def check_6b(rel, path, data, readelf, rep):
     if problem:
         rep.fail("6b", rel, problem)
         return
-    n = readelf.needs(path)
+    n = readelf.needs(path, data)
     if n.error:
         rep.fail("6b", rel, n.error)
         return

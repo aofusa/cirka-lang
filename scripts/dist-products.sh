@@ -356,7 +356,15 @@ commits_ok() {
         else
             text=""
         fi
-        echo "==> dist-products: $dir/commit.txt: ${text:-(missing or empty)}"
+        # The text is printed only when it is a hash: a refused file is named,
+        # not quoted.
+        if [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "==> dist-products: $dir/commit.txt: $text"
+        elif [ -z "$text" ]; then
+            echo "==> dist-products: $dir/commit.txt: (missing or empty)"
+        else
+            echo "==> dist-products: $dir/commit.txt: (not a commit hash)"
+        fi
         if [ -z "$text" ]; then
             echo "dist-products: $name: $cross/$dir/commit.txt is missing or empty, so the commit of the build is unknown" >&2
             bad=1

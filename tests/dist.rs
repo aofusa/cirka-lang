@@ -2358,6 +2358,19 @@ fn scan_fails_when_the_version_needs_are_not_recognised() {
             format!("{good}  0x0030:   Name index: 99  Flags: none  Version: 4\n"),
             "Name index line",
         ),
+        (
+            "a header that counts 2 entries and no File line",
+            "Version needs section '.gnu.version_r' contains 2 entries:\n \
+             Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n"
+                .to_string(),
+            "the header says 2 entries and the section has 0 File lines",
+        ),
+        (
+            "a header that counts 2 entries and one File line",
+            version_sections(&[], &["GLIBC_2.17"])
+                .replace("contains 1 entry", "contains 2 entries"),
+            "the header says 2 entries and the section has 1 File lines",
+        ),
     ];
     for (label, text, want) in cases {
         let c = Case::new();
