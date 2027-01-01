@@ -125,10 +125,18 @@ def make_opener():
     return urllib.request.build_opener(HttpsOnlyRedirects())
 
 
+def is_real_dir(path):
+    """A directory that is not a link to one."""
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
 def create_new(path, mode):
     """A new file `path` opened for writing: a stale file or link of that name
     is removed (a link is not followed), and the open itself refuses one that
-    appears meanwhile (O_EXCL, O_NOFOLLOW)."""
+    appears meanwhile (O_EXCL, O_NOFOLLOW). A directory of that name is
+    refused by name and never removed."""
+    if is_real_dir(path):
+        raise Refuse(f"{path} is a directory, not a file this script writes: remove it")
     if os.path.lexists(path):
         os.unlink(path)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
@@ -161,7 +169,7 @@ def download(url, size, part, opener=None):
             raise
         except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError) as e:
             last = e
-    if os.path.lexists(part):
+    if os.path.lexists(part) and not is_real_dir(part):
         os.unlink(part)
     raise Refuse(f"the download of {url} failed: {last}")
 
@@ -256,7 +264,7 @@ def write_solver(zf, info, dest):
             f"cannot be read or written: {type(e).__name__}: {e}"
         )
     finally:
-        if os.path.lexists(part):
+        if os.path.lexists(part) and not is_real_dir(part):
             os.unlink(part)
 
 
@@ -313,7 +321,7 @@ def run(args):
             pass
         raise
     finally:
-        if temp and os.path.lexists(temp):
+        if temp and os.path.lexists(temp) and not is_real_dir(temp):
             os.unlink(temp)
     print(f"ci-z3: z3 {args.version} ({pin['size']} bytes, sha256 {pin['sha256']}) at {os.path.join(dest, 'z3')}")
 

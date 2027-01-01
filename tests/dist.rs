@@ -6377,6 +6377,40 @@ fn ci_z3_download_does_not_write_through_a_link_planted_at_the_temporary_name() 
 }
 
 #[test]
+fn ci_z3_refuses_a_directory_at_a_temporary_name_by_name_and_keeps_it() {
+    // `.z3-download.part` is a directory: a named refusal before anything is
+    // read (no traceback, no retries), and the directory is kept.
+    let d = z3_download("partdir");
+    assert_eq!(d.len(), 4, "{d:?}");
+    assert!(
+        d[0].starts_with("result: Refuse: ")
+            && d[0].ends_with(
+                ".z3-download.part is a directory, not a file this script writes: remove it"
+            ),
+        "{d:?}"
+    );
+    assert_eq!(
+        d[1..],
+        ["opens: 1", "served: 0", "left: ['.z3-download.part']"]
+    );
+    // `.z3.part`, where the solver is written, is a directory: the same, and
+    // no solver is left.
+    let c = Z3Case::new("z3-partdir");
+    std::fs::create_dir_all(c.dest().join(".z3.part")).unwrap();
+    let r = c.run("good", "");
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr
+            .contains(".z3.part is a directory, not a file this script writes"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("Traceback"), "{}", r.stderr);
+    assert_eq!(c.left(), [".z3.part"]);
+    assert!(c.dest().join(".z3.part").is_dir());
+}
+
+#[test]
 fn ci_z3_refuses_a_pin_that_is_not_https_or_is_malformed_with_exit_2() {
     let c = Z3Case::new("z3-pins");
     let table = "[z3-4.8.16.linux-x86_64]";

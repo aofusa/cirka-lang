@@ -236,6 +236,11 @@ def cmd_download(script, mode, work):
         with open(victim, "wb") as f:
             f.write(b"precious")
         os.symlink(victim, os.path.join(dest, ".z3-download.part"))
+    elif mode == "partdir":
+        # A directory where the download is written: refused by name before
+        # anything is read, and kept.
+        plan = ["endless"]
+        os.makedirs(os.path.join(dest, ".z3-download.part"))
     else:
         raise SystemExit(f"unknown mode {mode}")
     pins(pins_path, good, size=size, sha=sha256(good) if size == len(good) else "0" * 64)

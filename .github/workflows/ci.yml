@@ -271,8 +271,9 @@
 #                            shards that start z3 (unit, misc, cirkalang-run,
 #                            cirkalang-rest) with a run without the line (the
 #                            image's 4.8.12), e.g. `ci-z3: 4.8.16` with
-#                            `ci-shards: lint,misc,unit,cirkalang-run,
-#                            cirkalang-rest`. Refused with ci-mode: bless and
+#                            the line
+#                            `ci-shards: lint,misc,unit,cirkalang-run,cirkalang-rest`.
+#                            Refused with ci-mode: bless and
 #                            when no such shard is run. The on-disk cache of
 #                            verification answers (`_build/`) is keyed by the
 #                            query text, not the solver; CI never restores
@@ -752,6 +753,7 @@ jobs:
           # with `ci-z3` (CIRKA_Z3), else the image's. With `ci-z3` a z3 that
           # does not run stops the job here.
           z3print="$RUNNER_TEMP/z3-print.txt"
+          : > "$z3print"
           if ! scripts/ci-docker.sh run bash -c 'echo "ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset, the image z3 is $(command -v z3 || echo missing)}"; "${CIRKA_Z3:-z3}" --version' 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log" "$z3print"; then
             if [ -n "$Z3" ]; then
               echo "::error::the z3 of ci-z3 does not run"
