@@ -43,6 +43,10 @@ pub fn cli_bins() -> &'static (PathBuf, PathBuf) {
 /// and closed everywhere when it gets its name. The function returns after
 /// the child has ended, and panics, with the path and the child's standard
 /// error, if the child fails.
+///
+/// `path` is a regular file or does not exist. A symbolic link at `path` is
+/// replaced by the new file, not written through; a directory at `path` is
+/// refused (the function panics, with the path).
 pub fn write_executable(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u32) {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
@@ -50,6 +54,7 @@ pub fn write_executable(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u3
     // the temporary name unique. The trap removes the temporary file if a
     // step fails; after the rename there is nothing left to remove.
     const SCRIPT: &str = r#"set -e
+if [ -d "$1" ]; then echo "$1 is a directory" >&2; exit 1; fi
 t="$1.tmp.$$"
 trap 'rm -f -- "$t"' EXIT
 cat > "$t"

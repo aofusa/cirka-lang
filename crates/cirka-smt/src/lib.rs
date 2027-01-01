@@ -887,11 +887,14 @@ mod tests {
     /// another thread forks keeps a copy of the open descriptor. This is a
     /// copy of `write_executable` of `tests/lib.rs`, which a crate's own
     /// tests cannot use. It panics, with the path and the standard error of
-    /// the child, if the child fails.
+    /// the child, if the child fails. `path` is a regular file or does not
+    /// exist: a symbolic link at `path` is replaced, not written through, and
+    /// a directory at `path` is refused.
     fn write_executable(path: &std::path::Path, text: &str, mode: u32) {
         use std::io::Write as _;
         use std::process::{Command, Stdio};
         const SCRIPT: &str = r#"set -e
+if [ -d "$1" ]; then echo "$1 is a directory" >&2; exit 1; fi
 t="$1.tmp.$$"
 trap 'rm -f -- "$t"' EXIT
 cat > "$t"

@@ -42,13 +42,14 @@ BUG-0354 と同じ。
 
 台本の書き方 (2027-01-01 の決定): BUG-0354 の探りは写さず、試験のプロセスが台本を書き込み用に開かないようにした。
 
-- `tests/lib.rs` の `write_executable(path, text, mode)`: 文面を子の `sh` の標準入力へ渡す。子が `path` の隣の仮の名前に書き、`chmod` して、`mv -f` で `path` に改名する (`sh -c` 1 回、パスは `"$1"`、モードは `"$2"`)。試験のプロセスが持つのはパイプの記述子だけである。子が終わるまで待ち、子が失敗したらパスと子の標準エラーを付けて panic する。
+- `tests/lib.rs` の `write_executable(path, text, mode)`: 文面を子の `sh` の標準入力へ渡す。子が `path` の隣の仮の名前に書き、`chmod` して、`mv -f` で `path` に改名する (`path` が通常のファイルか無いことが前提。シンボリックリンクは書き通さず置き換える。ディレクトリは `mv` の前に `<path> is a directory` で拒む) (`sh -c` 1 回、パスは `"$1"`、モードは `"$2"`)。試験のプロセスが持つのはパイプの記述子だけである。子が終わるまで待ち、子が失敗したらパスと子の標準エラーを付けて panic する。
 - `tests/` の各場所 (`macos_link.rs` の `stand_in_clang`、`dist.rs` の `fake_readelf` と `llvm-lipo-23` の写し、`apps.rs` の `script`、`remote_script.rs` の偽の `ssh`/`rsync`/`scp`、`cross_build.rs` の偽の `docker` 2 つ・`check_outputs` の台本・`put_executable` (旧 `make_executable`)・`products_repo` の 2 つの台本) は、書き込みと権限の設定をこの補助の呼び出しに替えた。
 - `cirka-smt` と `cirka-bindgen` の試験は、クレート内の試験から `tests/` を使えないので、同じ補助の私的な写しを試験モジュールに置いた。
 - 変えなかった場所: `crates/cirka/tests/fmt_cli.rs` と `lint_cli.rs` (起動しないファイルの権限だけ)、`tests/apps.rs` の `executable` (権限を読むだけ)、`tests/dist.rs` の `archives_are_the_same_bytes_...` (mtime のために開くだけで、起動しない)、`tests/remote_script.rs` と `tests/dist.rs` の `step.sh` などの `bash` に渡す台本 (exec されない)、`cirka-driver/src/native.rs` の `stand_in_clang` (BUG-0354 で直した)、製品のコード。
-- 回帰試験: `tests/harness_selftest.rs` の `write_executable_is_never_text_file_busy` (6 スレッドが `/bin/true` を fork し続ける中で 300 回書いて起動し、ETXTBSY 0 回と出力の一致を確かめる)、`write_executable_sets_the_mode_and_leaves_nothing`、`write_executable_panics_with_the_path`。
+- 回帰試験: `tests/harness_selftest.rs` の `write_executable_is_never_text_file_busy` (6 スレッドが `/bin/true` を fork し続ける中で 300 回書いて起動し、ETXTBSY 0 回と出力の一致を確かめる)、`write_executable_sets_the_mode_and_leaves_nothing`、`write_executable_panics_with_the_path` (補助自身のメッセージがパスで始まることを `catch_unwind` で確かめる)、`write_executable_refuses_a_directory` (レビュー 1 の指摘 3)。
 
 ## メモ
 
 - 2027-01-01: BUG-0354 のレビュー 1 の指摘 2 で起票した。BUG-0354 は `cirka-driver` の試験だけを直した (定期確認 7 の指示の範囲)。
 - 2027-01-01: 補助と各場所を実装した。ビルド・試験は CI で確かめる (この作業では cargo を走らせていない)。
+- 2027-01-01: レビュー 1 は PASS_WITH_MINORS (指摘 4 件: panic の試験がパスを子の標準エラーからも拾う、ストレス試験の panic 時にスレッドが止まらない、通常のファイルでない対象の扱い、`resource_of` の古いコメント)。CI の実行 53134327374 は緑。修正 1 で 4 件とも直した (ビルド・試験は CI で確かめる)。

@@ -284,11 +284,14 @@ mod tests {
     /// another thread forks keeps a copy of the open descriptor. This is a
     /// copy of `write_executable` of `tests/lib.rs`, which a crate's own
     /// tests cannot use. It panics, with the path and the standard error of
-    /// the child, if the child fails.
+    /// the child, if the child fails. `path` is a regular file or does not
+    /// exist: a symbolic link at `path` is replaced, not written through, and
+    /// a directory at `path` is refused.
     fn write_executable(path: &std::path::Path, text: &str, mode: u32) {
         use std::io::Write as _;
         use std::process::{Command, Stdio};
         const SCRIPT: &str = r#"set -e
+if [ -d "$1" ]; then echo "$1 is a directory" >&2; exit 1; fi
 t="$1.tmp.$$"
 trap 'rm -f -- "$t"' EXIT
 cat > "$t"
@@ -332,9 +335,10 @@ mv -f -- "$t" "$1""#;
         write_executable(p, &format!("#!/bin/sh\necho {resource}\n"), 0o755);
     }
 
-    /// The resource directory that `env`'s clang prints. A program that was
-    /// just written can still be open for writing in another thread
-    /// (ETXTBSY): ask again a few times.
+    /// The resource directory that `env`'s clang prints. The fake clangs are
+    /// written by `write_executable`, which leaves no descriptor open, so
+    /// the first start should succeed; asking again a few times is a safety
+    /// margin against a start that fails for a transient reason.
     fn resource_of(env: &Env) -> Option<String> {
         for _ in 0..5 {
             if let Some(dir) = env.resource_dir() {

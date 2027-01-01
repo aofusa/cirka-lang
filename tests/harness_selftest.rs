@@ -231,6 +231,14 @@ fn write_executable_is_never_text_file_busy() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = cirka_testkit::work_dir("harness-selftest", "write-executable");
     let stop = Arc::new(AtomicBool::new(false));
+    // A panic in the loop below also stops the forking threads.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let _guard = StopOnDrop(Arc::clone(&stop));
     let forkers: Vec<_> = (0..6)
         .map(|_| {
             let stop = Arc::clone(&stop);
@@ -297,12 +305,46 @@ fn write_executable_sets_the_mode_and_leaves_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A write that fails panics, and the message names the path.
+/// The text of the panic that `call` raises.
+#[cfg(unix)]
+fn panic_message(call: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    let payload = std::panic::catch_unwind(call).expect_err("the call must panic");
+    match payload.downcast::<String>() {
+        Ok(s) => *s,
+        Err(p) => p
+            .downcast::<&str>()
+            .map(|s| s.to_string())
+            .expect("the panic payload is a string"),
+    }
+}
+
+/// A write that fails panics, and the helper's own message, not only the
+/// standard error of the child, names the path.
 #[cfg(unix)]
 #[test]
-#[should_panic(expected = "no-such-dir-for-write-executable/script.sh")]
 fn write_executable_panics_with_the_path() {
     let p = cirka_testkit::work_dir("harness-selftest", "write-executable-fail")
         .join("no-such-dir-for-write-executable/script.sh");
-    cirka_integration::write_executable(&p, "#!/bin/sh\n", 0o755);
+    let q = p.clone();
+    let msg = panic_message(move || cirka_integration::write_executable(&q, "#!/bin/sh\n", 0o755));
+    let prefix = format!("write_executable {}: sh failed", p.display());
+    assert!(msg.starts_with(&prefix), "message: {msg}");
+}
+
+/// A target that is a directory is refused, with the path in the message.
+#[cfg(unix)]
+#[test]
+fn write_executable_refuses_a_directory() {
+    let dir = cirka_testkit::work_dir("harness-selftest", "write-executable-dir");
+    let _ = std::fs::remove_dir_all(&dir);
+    let target = dir.join("a-directory");
+    std::fs::create_dir_all(&target).unwrap();
+    let t = target.clone();
+    let msg = panic_message(move || cirka_integration::write_executable(&t, "#!/bin/sh\n", 0o755));
+    let prefix = format!("write_executable {}: sh failed", target.display());
+    assert!(msg.starts_with(&prefix), "message: {msg}");
+    assert!(msg.contains("is a directory"), "message: {msg}");
+    // Nothing was moved into the directory.
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
