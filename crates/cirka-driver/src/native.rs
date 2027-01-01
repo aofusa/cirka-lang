@@ -845,6 +845,20 @@ pub fn macos_uses_lld(host_is_mac: bool, clang_in_layout: bool) -> bool {
     !host_is_mac || clang_in_layout
 }
 
+/// Whether a link off macOS adds `-fuse-ld=lld`: only with the installed
+/// layout's clang ([`Config::clang_in_layout`]), which ships `ld.lld` next to
+/// itself and is checked to have it ([`crate::layout::check_target_parts`]).
+/// A machine without binutils has no system `ld` (23-distribution.md §8.1,
+/// FEAT-0347). A clang from `CIRKA_CLANG` or `PATH` keeps the line it always
+/// had, whatever it finds for a linker. macOS has [`macos_uses_lld`]. The
+/// executable ([`unix_link_args`]), the `cdylib` (`cdylib_link_args`) and the
+/// relocatable link of a `staticlib` (`relocatable_link_args`) follow it.
+pub fn links_with_layout_lld(clang_in_layout: bool, target: &str) -> bool {
+    clang_in_layout
+        && !cirka_codegen_llvm::target::lookup(target)
+            .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs)
+}
+
 /// The arguments that make `clang` link a macOS program against the SDK
 /// `sdk` (23-distribution.md §5.9, ADR-262): `-isysroot <sdk>` (the Open SDK
 /// of the layout or the user's `SDKROOT`, [`Config::macos_sdk`]) and, when
@@ -874,13 +888,10 @@ pub fn macos_sdk_args(use_lld: bool, sdk: Option<&Path>) -> Vec<std::ffi::OsStri
 /// `-lpthread` as libSystem (ADR-262). The line starts its target part with
 /// `--no-default-config` ([`clang_target_args`]).
 ///
-/// `clang_in_layout` ([`Config::clang_in_layout`]): the clang is the
-/// installed layout's, which ships `ld.lld` next to itself and is checked to
-/// have it ([`crate::layout::check_target_parts`]). A Linux link with it adds
-/// `-fuse-ld=lld` (23-distribution.md §8.1, FEAT-0347): a machine without
-/// binutils has no system `ld`. A clang from `CIRKA_CLANG` or `PATH` keeps
-/// the line it always had, whatever it finds for a linker. macOS is
-/// [`macos_uses_lld`]'s, added by [`cfg_link_args`].
+/// `clang_in_layout` ([`Config::clang_in_layout`]): with the installed
+/// layout's clang a Linux link adds `-fuse-ld=lld`
+/// ([`links_with_layout_lld`]). macOS is [`macos_uses_lld`]'s, added by
+/// [`cfg_link_args`].
 pub fn unix_link_args(
     clang: &str,
     clang_in_layout: bool,
@@ -895,9 +906,7 @@ pub fn unix_link_args(
         .chain(clang_target_args(clang, target))
         .map(Into::into)
         .collect();
-    let macos = cirka_codegen_llvm::target::lookup(target)
-        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
-    if clang_in_layout && !macos {
+    if links_with_layout_lld(clang_in_layout, target) {
         args.push("-fuse-ld=lld".into());
     }
     if opts.runtime == RuntimeKind::Tsan {
@@ -905,6 +914,8 @@ pub fn unix_link_args(
         // and links the ThreadSanitizer runtime.
         args.push("-fsanitize=thread".into());
     }
+    let macos = cirka_codegen_llvm::target::lookup(target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
     let gc = if macos {
         "-Wl,-dead_strip"
     } else {
@@ -1412,12 +1423,17 @@ fn localize_args(list: &Path, input: &Path, output: &Path) -> Vec<String> {
 ///   in a discarded section. GNU ld (2.31 and later) and lld take it;
 /// - `--undefined=<api>`: the C API is taken from the archive although the
 ///   module does not call it. It comes before the inputs, where GNU ld
-///   needs it.
+///   needs it;
+/// - `-fuse-ld=lld` with the installed layout's clang on Linux
+///   ([`links_with_layout_lld`]): a machine without binutils has no `ld`.
 ///
 /// Only the archive members that the module and the API need are taken;
 /// references to the C library stay undefined.
 fn relocatable_link_args(cfg: &Config, module: &Path, runtime: &Path, out: &Path) -> Vec<String> {
     let mut args = clang_target_args(&cfg.clang, &cfg.target);
+    if links_with_layout_lld(cfg.clang_in_layout, &cfg.target) {
+        args.push("-fuse-ld=lld".to_string());
+    }
     args.extend(["-nostdlib", "-r", "-Wl,--force-group-allocation"].map(String::from));
     args.extend(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")));
     args.push(module.display().to_string());
@@ -1578,26 +1594,8 @@ pub fn link_library(
             let map = work.join("exports.map");
             std::fs::write(&map, version_script(exports))
                 .map_err(|e| format!("cannot write {}: {e}", map.display()))?;
-            let soname = out
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
             let mut cmd = Command::new(&cfg.clang);
-            // libm before the runtime, as for an executable (BUG-0028). The
-            // API is kept although the module does not call it.
-            cmd.args(library_clang_args(cfg, opts))
-                .arg("-shared")
-                .arg(&ll)
-                .arg("-lm")
-                .arg(&rt)
-                .args(&opts.link_args)
-                .args(["-lm", "-lpthread", "-Wl,--gc-sections"])
-                .arg(format!("-Wl,--version-script={}", map.display()))
-                .args(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")))
-                .args(exports.iter().map(|f| format!("-Wl,--undefined={f}")))
-                .arg(format!("-Wl,-soname,{soname}"))
-                .arg("-o")
-                .arg(out);
+            cmd.args(cdylib_link_args(cfg, opts, &ll, &rt, work, exports, out));
             run_tool(cmd, &cfg.clang)
         }
         Emit::Exe | Emit::Llvm => Err(format!(
@@ -1607,18 +1605,73 @@ pub fn link_library(
     }
 }
 
+/// The arguments of the clang that links a `cdylib` ([`link_library`]): libm
+/// before the runtime `rt`, as for an executable (BUG-0028); the C API kept
+/// although the module does not call it; the version script
+/// `<work>/exports.map` (which [`link_library`] writes) and the file name of
+/// `out` as `-soname`. With the installed layout's clang on Linux,
+/// `-fuse-ld=lld` ([`links_with_layout_lld`]).
+fn cdylib_link_args(
+    cfg: &Config,
+    opts: &NativeOptions,
+    ll: &Path,
+    rt: &Path,
+    work: &Path,
+    exports: &[String],
+    out: &Path,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let map = work.join("exports.map");
+    let soname = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut args: Vec<OsString> = library_clang_args(cfg, opts)
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    if links_with_layout_lld(cfg.clang_in_layout, &cfg.target) {
+        args.push(OsString::from("-fuse-ld=lld"));
+    }
+    args.push(OsString::from("-shared"));
+    args.push(OsString::from(ll));
+    args.push(OsString::from("-lm"));
+    args.push(OsString::from(rt));
+    args.extend(opts.link_args.iter().map(OsString::from));
+    args.extend(["-lm", "-lpthread", "-Wl,--gc-sections"].map(OsString::from));
+    args.push(OsString::from(format!(
+        "-Wl,--version-script={}",
+        map.display()
+    )));
+    args.extend(
+        LIBRARY_API
+            .iter()
+            .map(|f| OsString::from(format!("-Wl,--undefined={f}"))),
+    );
+    args.extend(
+        exports
+            .iter()
+            .map(|f| OsString::from(format!("-Wl,--undefined={f}"))),
+    );
+    args.push(OsString::from(format!("-Wl,-soname,{soname}")));
+    args.push(OsString::from("-o"));
+    args.push(OsString::from(out));
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Emit, HOST_RUSTFLAGS, MINGW_CONFIG_ARGS, MINGW_SHIM, NO_DEFAULT_CONFIG, NativeOptions,
         PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, RuntimeKind, TSAN_RUSTFLAGS,
-        apple_clang_args, check_clang_version, check_llvm_version, clang_major_version,
-        clang_target_args, find_runtime, is_apple_clang_version, is_c_math_function, is_windows,
-        keep_global_args, kept_global_symbols, library_clang_args, link_mingw, link_msvc,
-        linker_said, llvm_opt_args, llvm_opt_level, localize_args, mingw_link_commands,
-        mingw_sysroot, pseudo_reloc_help, relocatable_link_args, unix_link_args, version_script,
-        weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs, windows_link_args,
-        windows_runtime_path, workspace_root,
+        apple_clang_args, cdylib_link_args, check_clang_version, check_llvm_version,
+        clang_major_version, clang_target_args, find_runtime, is_apple_clang_version,
+        is_c_math_function, is_windows, keep_global_args, kept_global_symbols, library_clang_args,
+        link_mingw, link_msvc, linker_said, links_with_layout_lld, llvm_opt_args, llvm_opt_level,
+        localize_args, mingw_link_commands, mingw_sysroot, pseudo_reloc_help,
+        relocatable_link_args, unix_link_args, version_script, weak_symbols_to_localize,
+        windows_ffi_args, windows_lib_dirs, windows_link_args, windows_runtime_path,
+        workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -2751,6 +2804,92 @@ mod tests {
                 "-fuse-ld=lld"
             ]
         );
+    }
+
+    /// The `cdylib` link and the relocatable link of a `staticlib` follow
+    /// the executable's rule (`links_with_layout_lld`): `-fuse-ld=lld` on
+    /// Linux with the layout's clang only, and neither changes for a clang
+    /// of `CIRKA_CLANG` or `PATH`, or on macOS.
+    #[test]
+    fn library_links_use_lld_for_the_layouts_clang_only() {
+        let linux = "x86_64-unknown-linux-gnu";
+        let cfg = |clang_in_layout: bool, target: &str| crate::Config {
+            clang: "/nonexistent/cirka-test-clang".to_string(),
+            target: target.to_string(),
+            clang_in_layout,
+            ..crate::Config::default()
+        };
+        assert!(links_with_layout_lld(true, linux));
+        assert!(!links_with_layout_lld(false, linux));
+        assert!(!links_with_layout_lld(true, "aarch64-apple-darwin"));
+        // The relocatable link: the flag right after the target part.
+        let (m, rt, c) = (Path::new("w/m.o"), Path::new("w/rt.a"), Path::new("w/c.o"));
+        let old = relocatable_link_args(&cfg(false, linux), m, rt, c);
+        assert!(!old.iter().any(|a| a == "-fuse-ld=lld"), "{old:?}");
+        let mut want = old.clone();
+        let at = want.iter().position(|a| a == "-nostdlib").unwrap();
+        want.insert(at, "-fuse-ld=lld".to_string());
+        assert_eq!(relocatable_link_args(&cfg(true, linux), m, rt, c), want);
+        // The cdylib link, argument for argument.
+        let opts = NativeOptions {
+            link_args: vec!["-lz".to_string()],
+            ..NativeOptions::default()
+        };
+        let strs = |v: Vec<std::ffi::OsString>| -> Vec<String> {
+            v.iter().map(|a| a.to_str().unwrap().to_string()).collect()
+        };
+        let exports = ["add".to_string()];
+        let (ll, work, out) = (
+            Path::new("w/out.ll"),
+            Path::new("w"),
+            Path::new("w/libdemo.so"),
+        );
+        let line = |clang_in_layout: bool, target: &str| {
+            strs(cdylib_link_args(
+                &cfg(clang_in_layout, target),
+                &opts,
+                ll,
+                rt,
+                work,
+                &exports,
+                out,
+            ))
+        };
+        let mut old = library_clang_args(&cfg(false, linux), &opts);
+        old.extend(
+            [
+                "-shared",
+                "w/out.ll",
+                "-lm",
+                "w/rt.a",
+                "-lz",
+                "-lm",
+                "-lpthread",
+                "-Wl,--gc-sections",
+                "-Wl,--version-script=w/exports.map",
+                "-Wl,--undefined=cirka_rt_init",
+                "-Wl,--undefined=cirka_rt_shutdown",
+                "-Wl,--undefined=add",
+                "-Wl,-soname,libdemo.so",
+                "-o",
+                "w/libdemo.so",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(line(false, linux), old);
+        let mut want = old.clone();
+        let at = want.iter().position(|a| a == "-shared").unwrap();
+        want.insert(at, "-fuse-ld=lld".to_string());
+        assert_eq!(line(true, linux), want);
+        // macOS: neither line has the flag, whatever the clang.
+        for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            for in_layout in [false, true] {
+                let r = relocatable_link_args(&cfg(in_layout, t), m, rt, c);
+                assert!(!r.iter().any(|a| a == "-fuse-ld=lld"), "{t}: {r:?}");
+                let d = line(in_layout, t);
+                assert!(!d.iter().any(|a| a == "-fuse-ld=lld"), "{t}: {d:?}");
+            }
+        }
     }
 
     /// The Linux link adds `-fuse-ld=lld` for the layout's clang only
