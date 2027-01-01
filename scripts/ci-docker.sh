@@ -19,7 +19,8 @@
 # empty), `run` mounts that directory read-only at /opt/cirka-z3 and passes
 # CIRKA_Z3=/opt/cirka-z3/z3, so that the tests use the z3 that
 # scripts/ci-z3.py put there. The directory must be an absolute path without a
-# `:` and hold an executable `z3`, or `run` stops with status 2. Without
+# `:`, a `,` or white space (it goes into a `-v` option), and hold an
+# executable `z3`, or `run` stops with status 2. Without
 # CIRKA_Z3_DIR neither the mount nor CIRKA_Z3 is given, and the image's z3 is
 # used. A variable of CI only (the workflow sets it for the test jobs), like
 # CIRKA_TEST_FILTER: it is not in .env.sample.

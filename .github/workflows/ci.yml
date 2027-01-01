@@ -256,6 +256,27 @@
 #                            green with 0 cases). Example:
 #                            `ci-memcheck: 1`, `ci-cases: net_tls_`,
 #                            `ci-shards: cirkalang-run`
+#   ci-z3: <version>         run every test job with the pinned Linux z3 of that
+#                            version (FEAT-0347, R6b; 10-testing.md §6.6): the
+#                            step `Fetch the pinned z3` runs scripts/ci-z3.py,
+#                            which downloads the zip
+#                            `[z3-<version>.linux-x86_64]` of dist/pins.toml
+#                            (4.8.16 today, the archives' z3), checks its size
+#                            and SHA-256 before opening it and writes only
+#                            `bin/z3`; scripts/ci-docker.sh mounts it read-only
+#                            and sets CIRKA_Z3, and each shard's log starts with
+#                            the solver's path and `--version` (the step fails
+#                            when it does not run, or does not print
+#                            `Z3 version <version> `). It is to compare the
+#                            shards that start z3 (unit, misc, cirkalang-run,
+#                            cirkalang-rest) with a run without the line (the
+#                            image's 4.8.12), e.g. `ci-z3: 4.8.16` with
+#                            `ci-shards: lint,misc,unit,cirkalang-run,
+#                            cirkalang-rest`. Refused with ci-mode: bless and
+#                            when no such shard is run. The on-disk cache of
+#                            verification answers (`_build/`) is keyed by the
+#                            query text, not the solver; CI never restores
+#                            `_build/`, so each run starts empty
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -730,11 +751,18 @@ jobs:
           # Which z3 the tests use, from inside the container: the pinned one
           # with `ci-z3` (CIRKA_Z3), else the image's. With `ci-z3` a z3 that
           # does not run stops the job here.
-          if ! scripts/ci-docker.sh run bash -c 'echo "ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset, the image z3 is $(command -v z3 || echo missing)}"; "${CIRKA_Z3:-z3}" --version' 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log"; then
+          z3print="$RUNNER_TEMP/z3-print.txt"
+          if ! scripts/ci-docker.sh run bash -c 'echo "ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset, the image z3 is $(command -v z3 || echo missing)}"; "${CIRKA_Z3:-z3}" --version' 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log" "$z3print"; then
             if [ -n "$Z3" ]; then
               echo "::error::the z3 of ci-z3 does not run"
               exit 1
             fi
+          fi
+          # z3 prints `Z3 version 4.8.16 - 64 bit`: with the line it is the
+          # version asked for.
+          if [ -n "$Z3" ] && ! grep -qF "Z3 version $Z3 " "$z3print"; then
+            echo "::error::the z3 of ci-z3 does not print Z3 version $Z3"
+            exit 1
           fi
           while IFS= read -r cmd; do
             read -ra args <<<"$cmd"

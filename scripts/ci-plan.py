@@ -109,18 +109,27 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              the container (scripts/ci-docker.sh,
                              CIRKA_Z3_DIR); CIRKA_VERIFY_RLIMIT keeps its
                              development value. It is to compare the
-                             `cirkalang-rest` results with those of the
-                             image's z3 (23-distribution.md §14, item 18):
-                             the proof tests `cirkalang_verify` and
-                             `cirkalang_verify_libraries` are there
-                             (tests/achc/verify does not exist yet). The
-                             version must be three dot-separated numbers and
-                             have a linux-x86_64 archive in dist/pins.toml,
-                             read here; refused with `ci-mode: bless`
-                             (expected outputs must not be blessed with
-                             another z3) and when the run's test shards do
-                             not include `cirkalang-rest` (the line would do
-                             nothing). Without the line the image's z3 (the
+                             results of the shards that start z3 (`unit`,
+                             `misc`, `cirkalang-run`, `cirkalang-rest`) with
+                             those of the image's z3 (23-distribution.md §14,
+                             item 18): the proof tests `cirkalang_verify` and
+                             `cirkalang_verify_libraries` are in
+                             `cirkalang-rest`, the `-- requires: z3` cases
+                             and the contracts of the run cases in
+                             `cirkalang-run` (tests/achc/verify does not
+                             exist yet). The version must be three
+                             dot-separated numbers and have a linux-x86_64
+                             archive in dist/pins.toml, read here; refused
+                             with `ci-mode: bless` (expected outputs must not
+                             be blessed with another z3) and when the run's
+                             test shards hold none of those four (the line
+                             would do nothing). The answers of the on-disk
+                             cache of verification (`_build/`) are keyed by
+                             the query text, not by the solver: CI never
+                             restores `_build/`, so a run starts empty; a
+                             comparison on a local tree must delete
+                             `_build/` before the second run. Without the
+                             line the image's z3 (the
                              development one) is used; `ci-z3: 4.8.12` is
                              refused (its group [z3] is not of this form)
     ci-cases: <substring>    CIRKA_TEST_FILTER of the integration shards, the
@@ -381,9 +390,14 @@ DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([1-9][0-9]{0,15}))?", re.I 
 # way; `python3 -I` cannot import it).
 Z3_VERSION = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})", re.A)
 PINS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dist", "pins.toml")
-# The shard that runs the proof tests (`cirkalang_verify` and
-# `cirkalang_verify_libraries`).
-Z3_SHARD = "cirkalang-rest"
+# The shards whose test binaries start z3 (the solver of the proofs): `unit`
+# (cirka-smt and cirkalang-check), `misc` (tests/bench.rs and the harness of
+# tests/), `cirkalang-run` (the `-- requires: z3` cases of
+# tests/cirkalang/run, `fail/fixable/contracts.cirka`, and every case whose
+# obligations the default contracts mode proves) and `cirkalang-rest`
+# (`cirkalang_verify`, `cirkalang_verify_libraries` and the guide). A `ci-z3`
+# line does something only when the run has one of them.
+Z3_SHARDS = ("unit", "misc", "cirkalang-run", "cirkalang-rest")
 
 
 def control(message, key):
@@ -644,10 +658,10 @@ def main():
         shards = None
     if not names and not (extra and shards and shards.lower() == "none"):
         fail("no shard selected")
-    if z3 and Z3_SHARD not in names:
+    if z3 and not any(n in Z3_SHARDS for n in names):
         fail(
-            f"ci-z3: {z3} does nothing without the shard {Z3_SHARD} (the proof tests"
-            " are there): add it to ci-shards, or drop the line"
+            f"ci-z3: {z3} does nothing without a shard that starts z3"
+            f" ({', '.join(Z3_SHARDS)}): add one to ci-shards, or drop the line"
         )
     early = mode == "test" and "lint" in names
     if early:

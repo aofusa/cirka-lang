@@ -15613,7 +15613,7 @@ fn ci_z3_refuses_a_version_without_a_linux_archive_in_the_pins() {
 }
 
 #[test]
-fn ci_z3_is_refused_with_bless_and_without_the_shard_that_runs_the_proofs() {
+fn ci_z3_is_refused_with_bless_and_without_a_shard_that_starts_z3() {
     let e = plan(
         "ci-z3: 4.8.16\nci-mode: bless\nci-shards: cirkalang-rest",
         "ci/run",
@@ -15623,26 +15623,44 @@ fn ci_z3_is_refused_with_bless_and_without_the_shard_that_runs_the_proofs() {
     // `all` in bless mode has the shard too: the mode is what is refused.
     let e = plan("ci-z3: 4.8.16\nci-mode: bless", "ci/run").unwrap_err();
     assert!(e.contains("ci-z3") && e.contains("bless"), "{e}");
-    // A run whose test shards leave cirkalang-rest out.
+    // A run whose test shards start no z3: the line would do nothing.
     let bench_alone = format!("ci-z3: 4.8.16\nci-bench: {BENCH_SHA}");
     for msg in [
-        "ci-z3: 4.8.16\nci-shards: unit",
-        "ci-z3: 4.8.16\nci-shards: lint,misc,unit",
-        "ci-z3: 4.8.16\nci-shards: cirkalang-run",
+        "ci-z3: 4.8.16\nci-shards: achc-run",
+        "ci-z3: 4.8.16\nci-shards: achc-run,achc-diff,achc-rest,runtime,apps",
         "ci-z3: 4.8.16\nci-shards: lint",
         "ci-z3: 4.8.16\nci-shards: none\nci-cross: linux",
         // The speed comparison alone has the lint and nothing else.
         bench_alone.as_str(),
     ] {
         let e = plan(msg, "ci/run").unwrap_err();
+        // The message names the four shards that start z3.
         assert!(
-            e.contains("ci-z3") && e.contains("cirkalang-rest"),
+            e.contains("ci-z3")
+                && ["unit", "misc", "cirkalang-run", "cirkalang-rest"]
+                    .iter()
+                    .all(|s| e.contains(s)),
             "{msg}: {e}"
         );
     }
-    // With the shard beside the speed comparison it is accepted.
+    // Each of the four shards alone is enough (`unit` and `misc` start z3
+    // through cirka-smt, cirkalang-check, tests/bench.rs and the harness;
+    // `cirkalang-run` through the `-- requires: z3` cases and the contracts).
+    for shard in ["unit", "misc", "cirkalang-run", "cirkalang-rest"] {
+        let p = plan(&format!("ci-z3: 4.8.16\nci-shards: {shard}"), "ci/run").unwrap();
+        assert_eq!(p["z3"], "4.8.16", "{shard}");
+    }
+    // The comparison's shards, and `all`.
     let p = plan(
-        &format!("ci-z3: 4.8.16\nci-bench: {BENCH_SHA}\nci-shards: cirkalang-rest"),
+        "ci-z3: 4.8.16\nci-shards: lint,misc,unit,cirkalang-run,cirkalang-rest",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["z3"], "4.8.16");
+    assert_eq!(plan("ci-z3: 4.8.16", "ci/run").unwrap()["z3"], "4.8.16");
+    // With a shard beside the speed comparison it is accepted.
+    let p = plan(
+        &format!("ci-z3: 4.8.16\nci-bench: {BENCH_SHA}\nci-shards: cirkalang-run"),
         "ci/run",
     )
     .unwrap();
@@ -15771,6 +15789,20 @@ fn the_test_step_prints_the_z3_the_tests_use_before_the_commands_of_the_shard() 
     assert!(step.contains("Z3: ${{ needs.plan.outputs.z3 }}"), "{step}");
     assert!(step.contains("if [ -n \"$Z3\" ]; then"), "{step}");
     assert!(step.contains("exit 1"), "{step}");
+    // And the version it prints is the one asked for (`Z3 version 4.8.16 - 64
+    // bit`), from the same print that goes to the shard's log.
+    assert!(
+        step.contains("\"$RUNNER_TEMP/ci-logs/$SHARD.log\" \"$z3print\""),
+        "{step}"
+    );
+    assert!(
+        step.contains("grep -qF \"Z3 version $Z3 \" \"$z3print\""),
+        "{step}"
+    );
+    assert!(
+        step.contains("::error::the z3 of ci-z3 does not print Z3 version $Z3"),
+        "{step}"
+    );
     // The line the counts step forbids in a skip line is not one: it has no
     // word `skipped`.
     assert!(!step.contains("skipped"), "{step}");
@@ -15942,15 +15974,34 @@ fn ci_docker_sets_ci_z3_only_inside_the_block_of_ci_z3_dir() {
     // The header says what it does.
     assert!(docker.contains("CIRKA_Z3_DIR"));
     assert!(docker.contains("read-only at /opt/cirka-z3"));
+    // And names every character it refuses (the case of the block does).
+    let header = &docker[..docker.find("set -euo pipefail").unwrap()];
+    assert!(header.contains("`:`, a `,` or white space"), "{header}");
 }
 
 #[test]
 fn the_docs_name_the_ci_z3_line_and_the_missing_achc_verify() {
     let testing = read("docs/design/10-testing.md");
     assert!(testing.contains("ci-z3: 4.8.16"));
-    assert!(testing.contains("tests/achc/verify"));
+    // The sentences of the first fix round: the key of the on-disk cache is
+    // the query text, the comparison covers the four shards that start z3,
+    // and a local comparison deletes `_build/` between the runs.
+    assert!(testing.contains("`tests/achc/verify` はまだない"));
+    assert!(testing.contains("鍵は問い合わせの文だけ"));
+    assert!(testing.contains("2 回目の前に `_build/` を消す"));
+    assert!(testing.contains("`ci-shards: lint,misc,unit,cirkalang-run,cirkalang-rest`"));
+    assert!(!testing.contains("ソルバーのパス・大きさ・更新時刻・inode が入る"));
+    assert!(testing.contains("`cirkalang_verify_libraries` (`lib/cirkalang` を証明する)"));
     let dist = read("docs/design/23-distribution.md");
     assert!(dist.contains("ci-z3: 4.8.16"));
+    assert!(dist.contains("`-- requires: z3` のケースと契約の義務を持つ走らせるケース"));
+    assert!(!dist.contains("今の証明の試験は `tests/cirkalang/verify` のものだけ"));
+    assert!(dist.contains("`ci-shards: lint,misc,unit,cirkalang-run,cirkalang-rest`"));
     let planner = read("scripts/ci-plan.py");
     assert!(planner.contains("ci-z3: <version>"));
+    assert!(planner.contains("the query text, not by the solver"));
+    // The header of ci.yml lists the line like the others.
+    let ci = read(".github/workflows/ci.yml");
+    let header = &ci[..ci.find("\nname:").expect("the header ends at `name:`")];
+    assert!(header.contains("#   ci-z3: <version>"), "{header}");
 }
