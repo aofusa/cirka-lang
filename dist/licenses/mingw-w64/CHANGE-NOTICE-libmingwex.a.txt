@@ -37,12 +37,18 @@ libucrt.a has them only as DATA imports (__imp_lgamma and __imp_lgammaf,
 without a call thunk), because mingw-w64 prefers its own versions (the
 UCRT's do not set signgam). A call without __declspec(dllimport) can then
 only be resolved by the linker's automatic import, as a 32-bit runtime
-pseudo-relocation: lld warns that this can fail depending on the memory
-layout, and the start-up code of mingw-w64 stops the program when the value
-does not fit in 32 bits (a DLL more than 2 GB away). A declaration with
-__declspec(dllimport) uses __imp_lgamma or __imp_lgammaf directly and does
-not take this path. (This is read from the sources of lld and mingw-w64; it
-has not been tried.)
+pseudo-relocation, and the start-up code of mingw-w64 stops the program
+when the value does not fit in 32 bits (a DLL more than 2 GB away). A
+declaration with __declspec(dllimport) uses __imp_lgamma or __imp_lgammaf
+directly and does not take this path. The link of CirkaLang does not let
+this pass silently: it passes -Wl,--disable-runtime-pseudo-reloc to lld
+before the program's own link arguments, so the link fails with "automatic
+dllimport of lgamma in <file> requires pseudo relocations" and a help line;
+a program whose reference is known to be safe can add
+-Wl,--enable-runtime-pseudo-reloc to its link arguments, and lld's warning
+that the relocation is too narrow (it can fail depending on the memory
+layout) is then shown as a warning of the driver. (This is read from the
+sources of lld and mingw-w64; CI builds a test of it.)
 
 The list of the removed members is dist/mingw-w64-removed-members.txt of the
 source tree of the CirkaLang project, and scripts/build-mingw-layout.sh

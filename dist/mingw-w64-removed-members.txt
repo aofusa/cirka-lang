@@ -9,8 +9,9 @@
 # are unclear. They are removed with `llvm-ar d`; no other member changes.
 # None of them is linked into a program of cirka (the link maps of the 6
 # trial links have none), and nothing of the runtime, of the generated code
-# or of lib/cirkalang references the symbols they define. `lgamma` and
-# `lgammaf` are also in libucrt.a. Seven members that stay (cabsl, ccosl,
+# or of lib/cirkalang references the symbols they define. libucrt.a has
+# `lgamma` and `lgammaf` only as DATA imports (`__imp_` only), so a plain
+# call of them does not link. Seven members that stay (cabsl, ccosl,
 # clogl, clog10l, csinl, csqrtl, ctanl) reference hypotl, coshl and sinhl;
 # see EXPECTED_REFERRERS in scripts/build-mingw-layout.sh.
 #
