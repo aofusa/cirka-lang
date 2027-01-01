@@ -9325,7 +9325,9 @@ fn build_cross_builds_the_mingw_form() {
     assert!(!out.join("maps/old.map").exists());
     assert_eq!(std::fs::read_to_string(out.join("cirka.exe")).unwrap(), "x");
     assert!(!run.stderr.contains("left as it is"), "{}", run.stderr);
-    for flag in ["--runtime", "--tests"] {
+    // `--tests` stays refused (the tests are what it builds); `--runtime` is
+    // accepted (see the next test).
+    for flag in ["--tests"] {
         let run = build_cross(
             "script-mingw-bad",
             &["windows-mingw", flag, "--out", out.to_str().unwrap()],
@@ -9334,12 +9336,115 @@ fn build_cross_builds_the_mingw_form() {
         assert_eq!(run.code, 2, "{flag}: {}", run.stderr);
         assert!(run.calls.is_empty(), "{flag}: {:?}", run.calls);
         assert!(
-            run.stderr
-                .contains("windows-mingw takes neither --runtime nor --tests"),
+            run.stderr.contains("windows-mingw takes no --tests"),
             "{flag}: {}",
             run.stderr
         );
     }
+}
+
+/// `build-cross.sh windows-mingw --runtime` (FEAT-0347, R4 fix 1) copies the
+/// runtime for the msvc triple out of the image (`/rt`, which its artifact
+/// stage carries) to `OUT/rt/`, in the layout `dist-products.sh` reads, and
+/// builds with the same arguments as without the flag: the only difference
+/// in the Docker calls is the one more `docker cp`. The image's artifact
+/// stage carries the stage `rust`'s `/rt/msvc` as `/rt/x86_64-pc-windows-msvc/`.
+#[test]
+fn build_cross_copies_the_msvc_runtime_of_the_mingw_form_with_runtime() {
+    let tmp = fresh("mingw-rt-out");
+    let plain = tmp.join("plain");
+    let with = tmp.join("with");
+    let a = build_cross(
+        "script-mingw-plain",
+        &["windows-mingw", "--out", plain.to_str().unwrap()],
+        false,
+    );
+    let b = build_cross(
+        "script-mingw-rt",
+        &[
+            "windows-mingw",
+            "--runtime",
+            "--out",
+            with.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert_eq!(a.code, 0, "{}", a.stderr);
+    assert_eq!(b.code, 0, "{}", b.stderr);
+    // The calls before the last copies are the same but for the image tag
+    // (it carries the process id) and the directory; then one more copy, of
+    // /rt, after the others.
+    let words: Vec<&str> = b.calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "cp", "cp", "cp", "cp", "rm", "rmi"],
+        "{:?}",
+        b.calls
+    );
+    let strip_tag = |c: &str| {
+        c.split_whitespace()
+            .filter(|w| !w.starts_with("cirka-cross-windows-mingw:"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        b.calls[0].contains("--build-arg BUILD_RUNTIME=0"),
+        "{}",
+        b.calls[0]
+    );
+    for i in 0..6 {
+        assert_eq!(
+            strip_tag(&a.calls[i].replace(plain.to_str().unwrap(), "")),
+            strip_tag(&b.calls[i].replace(with.to_str().unwrap(), "")),
+            "call {i}"
+        );
+    }
+    assert!(b.calls[6].starts_with("cp fakecid:/rt "), "{:?}", b.calls);
+    assert!(with.join("rt").is_dir());
+    assert!(!plain.join("rt").exists());
+    // The files that are always copied are all there.
+    for f in ["cirka.exe", "achc.exe", "commit.txt"] {
+        assert!(with.join(f).is_file(), "{f}");
+    }
+    assert!(with.join("tests-win").is_dir() && with.join("maps").is_dir());
+    // An older rt/ is replaced, not mixed with the new one.
+    std::fs::write(with.join("rt/old"), "x").unwrap();
+    let b = build_cross(
+        "script-mingw-rt-again",
+        &[
+            "windows-mingw",
+            "--runtime",
+            "--out",
+            with.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert_eq!(b.code, 0, "{}", b.stderr);
+    assert!(!with.join("rt/old").exists());
+    // Without the flag an older rt/ is left, with a note.
+    std::fs::create_dir_all(plain.join("rt")).unwrap();
+    let a = build_cross(
+        "script-mingw-plain-again",
+        &["windows-mingw", "--out", plain.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(a.code, 0, "{}", a.stderr);
+    assert!(plain.join("rt").is_dir());
+    assert!(a.stderr.contains("left as it is"), "{}", a.stderr);
+    // The image: its artifact stage carries the runtime of the stage `rust`.
+    let code = dockerfile_code(&read("docker/Dockerfile.windows-mingw"));
+    let artifact = &code[code.find("FROM scratch AS artifact").unwrap()..];
+    assert!(
+        artifact.contains("COPY --from=rust /rt/msvc /rt/x86_64-pc-windows-msvc/"),
+        "{artifact}"
+    );
+    let rust_stage =
+        &code[code.find("FROM tool AS rust").unwrap()..code.find("FROM rust AS layout").unwrap()];
+    assert!(rust_stage.contains("/rt/msvc/cirka_rt.lib"), "{rust_stage}");
+    assert!(
+        rust_stage.contains("/rt/msvc/debug/cirka_rt.lib"),
+        "{rust_stage}"
+    );
 }
 
 /// The image of the mingw form: the stages of the trial without its gnullvm
@@ -12425,6 +12530,30 @@ fn ci_cross_linux_is_a_build_of_its_own_and_not_in_all() {
 
 // ---- scripts/dist-products.sh (FEAT-0347, R4) ----
 
+/// The names of the directories that `lib_roots()` of the driver returns (the
+/// script reads them from the source of that function).
+fn lib_root_names() -> Vec<String> {
+    let mut v: Vec<String> = cirka::lib_roots()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The standard library of the checkout and the C header, relative to
+/// `products/<os>/`: every file of each root under `lib/cirkalang/` of this
+/// checkout (the CI checkout is a fresh clone: all of them are tracked).
+fn library_product_files() -> Vec<String> {
+    let mut v = vec!["lib/cirka/include/cirka_lib.h".to_string()];
+    for name in lib_root_names() {
+        for f in files_under(&root().join("lib/cirkalang").join(&name)) {
+            v.push(format!("lib/cirkalang/{name}/{f}"));
+        }
+    }
+    v
+}
+
 /// The files of each product, relative to `products/<os>/` (23 section 8.2).
 fn product_files(os: &str) -> Vec<String> {
     let rt = |triple: &str, flavours: &[&str], lib: &str| -> Vec<String> {
@@ -12461,6 +12590,7 @@ fn product_files(os: &str) -> Vec<String> {
         }
         _ => unreachable!(),
     };
+    v.extend(library_product_files());
     v.sort();
     v
 }
@@ -12468,6 +12598,8 @@ fn product_files(os: &str) -> Vec<String> {
 /// The outputs of `build-cross.sh` for the three systems, with what the
 /// products must leave out (achc, the test binaries, the maps, SDL3 and
 /// MoltenVK, `commit.txt`), and the runtimes. Each file holds its own path.
+/// (The standard library and the header are not in them: the script takes
+/// those from its checkout.)
 fn fake_cross_outputs(root: &Path) {
     let mut files: Vec<String> = Vec::new();
     for (sys, os) in [
@@ -12476,6 +12608,9 @@ fn fake_cross_outputs(root: &Path) {
         ("macos", "macos"),
     ] {
         for f in product_files(os) {
+            if f.starts_with("lib/cirkalang/") || f.starts_with("lib/cirka/include/") {
+                continue;
+            }
             let rel = match (sys, f.as_str()) {
                 ("linux", _) => f.clone(),
                 ("windows-mingw", "bin/cirka.exe") => "cirka.exe".to_string(),
@@ -12524,14 +12659,90 @@ fn files_under(dir: &Path) -> Vec<String> {
     out
 }
 
-/// Runs `scripts/dist-products.sh` with `args`: the exit status, stdout and
-/// stderr.
-fn dist_products(args: &[&str]) -> (i32, String, String) {
-    let r = Command::new("bash")
-        .arg(root().join("scripts/dist-products.sh"))
+/// `git <args>` in `dir` (the identity is given on the command line).
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let r = Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .output()
         .unwrap();
+    assert!(
+        r.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    String::from_utf8_lossy(&r.stdout).trim().to_string()
+}
+
+/// A temporary git repository with what `scripts/dist-products.sh` reads from
+/// the checkout it runs in (the tests never run git on the real checkout,
+/// which is not a safe git tree in the test container): the script and
+/// `build-cross.sh` (copied), `rust-toolchain.toml`, the dev `Dockerfile` and
+/// `dist/pins.toml` (which `build-cross.sh` reads), the real
+/// `crates/cirka/src/lib.rs`, the real files of each `lib/cirkalang/<root>`
+/// and the real header; everything is committed.
+fn products_repo(name: &str) -> Tmp {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fresh(name);
+    let copy = |rel: &str| {
+        let to = dir.join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(rel), &to).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    };
+    for rel in [
+        "scripts/dist-products.sh",
+        "scripts/build-cross.sh",
+        "rust-toolchain.toml",
+        "Dockerfile",
+        "dist/pins.toml",
+        "crates/cirka/src/lib.rs",
+        "crates/cirka-runtime/include/cirka_lib.h",
+    ] {
+        copy(rel);
+    }
+    for rel in ["scripts/dist-products.sh", "scripts/build-cross.sh"] {
+        std::fs::set_permissions(dir.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for name in lib_root_names() {
+        for f in files_under(&root().join("lib/cirkalang").join(&name)) {
+            copy(&format!("lib/cirkalang/{name}/{f}"));
+        }
+    }
+    git_in(&dir, &["init", "-q", "-b", "main"]);
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-q", "-m", "products"]);
+    dir
+}
+
+/// Runs `scripts/dist-products.sh` of the repository `repo` with `args` (and
+/// `bin` in front of PATH when given): the exit status, stdout and stderr.
+fn dist_products_in(repo: &Path, bin: Option<&Path>, args: &[&str]) -> (i32, String, String) {
+    let mut cmd = Command::new("bash");
+    cmd.arg(repo.join("scripts/dist-products.sh"))
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    if let Some(bin) = bin {
+        cmd.env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    }
+    let r = cmd.output().unwrap();
     (
         r.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&r.stdout).into_owned(),
@@ -12539,36 +12750,13 @@ fn dist_products(args: &[&str]) -> (i32, String, String) {
     )
 }
 
-/// `--from` arranges the outputs of build-cross.sh into products/<os>/ in the
-/// layout of 23 section 8.2, with only what the archives ship, and writes
-/// SHA256SUMS in the `sha256sum` format: every file but itself, the paths
-/// sorted bytewise, each hash that of the file (checked with hashlib).
-#[test]
-fn dist_products_arranges_the_layout_and_writes_the_sums() {
-    let tmp = fresh("products");
-    let cross = tmp.join("cross");
-    let out = tmp.join("products");
-    fake_cross_outputs(&cross);
-    let (code, stdout, stderr) = dist_products(&[
-        "--os",
-        "all",
-        "--from",
-        cross.to_str().unwrap(),
-        "--out",
-        out.to_str().unwrap(),
-    ]);
-    assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stdout.contains("SHA256SUMS") || stdout.contains("bin/cirka"),
-        "{stdout}"
-    );
-    let mut dirs: Vec<String> = std::fs::read_dir(&out)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    dirs.sort();
-    assert_eq!(dirs, ["linux", "macos", "windows"]);
-    let check = r#"
+fn dist_products(repo: &Path, args: &[&str]) -> (i32, String, String) {
+    dist_products_in(repo, None, args)
+}
+
+/// Checks a `SHA256SUMS` in `argv[1]`: the `sha256sum` format, every file but
+/// itself, each hash that of the file (hashlib), the paths sorted bytewise.
+const SUMS_CHECK: &str = r#"
 import hashlib, os, sys
 d = sys.argv[1]
 data = open(os.path.join(d, "SHA256SUMS"), "rb").read()
@@ -12588,24 +12776,69 @@ on_disk = sorted(
 assert on_disk == paths, (on_disk, paths)
 print(len(paths))
 "#;
+
+/// Runs `SUMS_CHECK` on `dir`.
+fn check_sums(dir: &Path) {
+    let r = Command::new("python3")
+        .args(["-I", "-B", "-c", SUMS_CHECK])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "{}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&r.stderr)
+    );
+}
+
+/// `--from` arranges the outputs of build-cross.sh into products/<os>/ in the
+/// layout of 23 section 8.2, with only what the archives ship (and the
+/// standard library and the header of the checkout), and writes SHA256SUMS in
+/// the `sha256sum` format: every file but itself, the paths sorted bytewise,
+/// each hash that of the file (checked with hashlib).
+#[test]
+fn dist_products_arranges_the_layout_and_writes_the_sums() {
+    let tmp = fresh("products");
+    let repo = products_repo("products-repo");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    let (code, stdout, stderr) = dist_products(
+        &repo,
+        &[
+            "--os",
+            "all",
+            "--from",
+            cross.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("SHA256SUMS") || stdout.contains("bin/cirka"),
+        "{stdout}"
+    );
+    let mut dirs: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs, ["linux", "macos", "windows"]);
     for os in ["linux", "windows", "macos"] {
         let dir = out.join(os);
         let mut want = product_files(os);
         want.push("SHA256SUMS".to_string());
         want.sort();
         assert_eq!(files_under(&dir), want, "{os}");
-        let r = Command::new("python3")
-            .args(["-I", "-B", "-c", check])
-            .arg(&dir)
-            .output()
-            .unwrap();
-        assert!(
-            r.status.success(),
-            "{os}: {}",
-            String::from_utf8_lossy(&r.stderr)
-        );
-        // No achc, no test binary, no commit.txt.
+        check_sums(&dir);
+        // No achc, no test binary, no commit.txt (the standard library is
+        // the tree's and may name anything).
         for f in files_under(&dir) {
+            if f.starts_with("lib/cirkalang/") {
+                continue;
+            }
             for refused in [
                 "achc",
                 "tests-win",
@@ -12617,7 +12850,7 @@ print(len(paths))
                 assert!(!f.contains(refused), "{os}: {f}");
             }
         }
-        // The compiler is executable; the libraries are not.
+        // The compiler is executable; the libraries and the sources are not.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -12649,10 +12882,242 @@ print(len(paths))
         format!("--from={}", cross.display()),
         format!("--out={}", out.display()),
     );
-    let (code, _, stderr) = dist_products(&["--os=linux", from_eq.as_str(), out_eq.as_str()]);
+    let (code, _, stderr) =
+        dist_products(&repo, &["--os=linux", from_eq.as_str(), out_eq.as_str()]);
     assert_eq!(code, 0, "{stderr}");
     assert!(!out.join("linux/stale").exists());
     assert!(out.join("windows/keep").exists());
+}
+
+/// The standard library is what `lib_roots()` of the driver names, not a list
+/// of the script: the directories under `lib/cirkalang/` of a product are the
+/// file names of `cirka::lib_roots()`, every file is the tracked file of the
+/// checkout with the same bytes and mode 644, the header is in
+/// `lib/cirka/include/`, and `SHA256SUMS` lists all of them (sorted bytewise,
+/// with correct hashes), with and without a build of the runtimes.
+#[test]
+fn dist_products_ships_the_lib_roots_of_the_driver() {
+    let tmp = fresh("products-lib");
+    let repo = products_repo("products-lib-repo");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    let (code, _, stderr) = dist_products(
+        &repo,
+        &[
+            "--os",
+            "linux",
+            "--from",
+            cross.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let dir = out.join("linux");
+    let mut shipped: Vec<String> = std::fs::read_dir(dir.join("lib/cirkalang"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    shipped.sort();
+    let names = lib_root_names();
+    assert!(names.len() >= 6, "{names:?}");
+    assert_eq!(shipped, names);
+    for name in &names {
+        let src = root().join("lib/cirkalang").join(name);
+        let files = files_under(&src);
+        assert!(!files.is_empty(), "{name}");
+        assert_eq!(files_under(&dir.join("lib/cirkalang").join(name)), files);
+        for f in files {
+            assert_eq!(
+                std::fs::read(dir.join("lib/cirkalang").join(name).join(&f)).unwrap(),
+                std::fs::read(src.join(&f)).unwrap(),
+                "{name}/{f}"
+            );
+        }
+    }
+    let header = "lib/cirka/include/cirka_lib.h";
+    assert_eq!(
+        std::fs::read(dir.join(header)).unwrap(),
+        std::fs::read(root().join("crates/cirka-runtime/include/cirka_lib.h")).unwrap()
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in library_product_files() {
+            let mode = std::fs::metadata(dir.join(&f))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o644, "{f}");
+        }
+    }
+    // SHA256SUMS lists every one of them (and the check sorts and hashes).
+    let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+    let listed: Vec<&str> = sums
+        .lines()
+        .map(|l| l.split_once("  ").unwrap().1)
+        .collect();
+    for f in library_product_files() {
+        assert!(listed.contains(&f.as_str()), "SHA256SUMS lacks {f}");
+    }
+    check_sums(&dir);
+}
+
+/// Only git-tracked files are shipped: an untracked file under
+/// `lib/cirkalang/std/` (and one in a directory of its own that `lib_roots()`
+/// does not name) is not, and a commented-out `lib_dir().join("NAME")` is no
+/// name.
+#[test]
+fn dist_products_ships_tracked_files_only() {
+    let tmp = fresh("products-untracked");
+    let repo = products_repo("products-untracked-repo");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    std::fs::write(repo.join("lib/cirkalang/std/Untracked.cirka"), "module X\n").unwrap();
+    std::fs::create_dir_all(repo.join("lib/cirkalang/ghost")).unwrap();
+    std::fs::write(repo.join("lib/cirkalang/ghost/Tracked.cirka"), "module G\n").unwrap();
+    git_in(&repo, &["add", "lib/cirkalang/ghost"]);
+    git_in(&repo, &["commit", "-q", "-m", "ghost"]);
+    // `ghost` is tracked but named only in a comment of lib_roots().
+    let lib_rs = repo.join("crates/cirka/src/lib.rs");
+    let text = std::fs::read_to_string(&lib_rs).unwrap();
+    let text = text.replacen(
+        "        lib_dir().join(\"core\"),\n",
+        "        lib_dir().join(\"core\"),\n        // lib_dir().join(\"ghost\"),\n",
+        1,
+    );
+    assert!(text.contains("// lib_dir().join(\"ghost\")"));
+    std::fs::write(&lib_rs, text).unwrap();
+    let (code, _, stderr) = dist_products(
+        &repo,
+        &[
+            "--os",
+            "linux",
+            "--from",
+            cross.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let dir = out.join("linux");
+    assert!(!dir.join("lib/cirkalang/std/Untracked.cirka").exists());
+    assert!(!dir.join("lib/cirkalang/ghost").exists());
+    assert!(dir.join("lib/cirkalang/std").is_dir());
+    let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+    assert!(!sums.contains("Untracked"), "{sums}");
+    assert!(!sums.contains("ghost"), "{sums}");
+    let mut want = product_files("linux");
+    want.push("SHA256SUMS".to_string());
+    want.sort();
+    assert_eq!(files_under(&dir), want);
+    check_sums(&dir);
+}
+
+/// A `lib_roots()` that names a directory with no tracked file, or no
+/// directory at all, is refused with a message (exit 1), before anything is
+/// built and with nothing written.
+#[test]
+fn dist_products_refuses_lib_roots_it_cannot_ship() {
+    let tmp = fresh("products-roots");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    let run = |repo: &Path| {
+        dist_products(
+            repo,
+            &[
+                "--os",
+                "linux",
+                "--from",
+                cross.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+        )
+    };
+    let fixture = |name: &str, edit: &dyn Fn(&str) -> String| {
+        let repo = products_repo(name);
+        let lib_rs = repo.join("crates/cirka/src/lib.rs");
+        let text = std::fs::read_to_string(&lib_rs).unwrap();
+        let edited = edit(&text);
+        assert_ne!(text, edited);
+        std::fs::write(&lib_rs, edited).unwrap();
+        repo
+    };
+    // A name with no directory at all.
+    let repo = fixture("roots-nodir", &|t| {
+        t.replacen(
+            "        lib_dir().join(\"core\"),\n",
+            "        lib_dir().join(\"core\"),\n        lib_dir().join(\"nothing\"),\n",
+            1,
+        )
+    });
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr
+            .contains("lib_roots() names nothing, but lib/cirkalang/nothing/ has no tracked file"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+    // A directory that holds only an untracked file.
+    let repo = fixture("roots-untracked", &|t| {
+        t.replacen(
+            "        lib_dir().join(\"core\"),\n",
+            "        lib_dir().join(\"core\"),\n        lib_dir().join(\"extra\"),\n",
+            1,
+        )
+    });
+    std::fs::create_dir_all(repo.join("lib/cirkalang/extra")).unwrap();
+    std::fs::write(repo.join("lib/cirkalang/extra/A.cirka"), "module A\n").unwrap();
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("lib_roots() names extra, but"), "{stderr}");
+    assert!(!out.exists());
+    // A tracked file that was deleted from the tree.
+    let repo = products_repo("roots-deleted");
+    std::fs::remove_file(repo.join("lib/cirkalang/core/Prelude.cirka")).unwrap();
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("the tracked file lib/cirkalang/core/Prelude.cirka is missing"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+    // No name at all.
+    let repo = fixture("roots-none", &|t| {
+        let start = t.find("pub fn lib_roots()").unwrap();
+        let end = start + t[start..].find("\n}\n").unwrap() + 3;
+        format!(
+            "{}pub fn lib_roots() -> Vec<PathBuf> {{\n    vec![]\n}}\n{}",
+            &t[..start],
+            &t[end..]
+        )
+    });
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("names no directory"), "{stderr}");
+    assert!(!out.exists());
+    // A missing header.
+    let repo = products_repo("roots-noheader");
+    std::fs::remove_file(repo.join("crates/cirka-runtime/include/cirka_lib.h")).unwrap();
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("cirka_lib.h is missing"), "{stderr}");
+    assert!(!out.exists());
+    // Not a git repository: no tracked file to ship.
+    let repo = products_repo("roots-nogit");
+    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    let (code, _, stderr) = run(&repo);
+    assert_eq!(code, 1, "{stderr}");
+    // (A temporary directory inside another repository has no tracked file.)
+    assert!(
+        stderr.contains("git ls-files failed") || stderr.contains("has no tracked file"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
 }
 
 /// It refuses an unknown or missing `--os`, an unknown argument and a
@@ -12661,6 +13126,7 @@ print(len(paths))
 #[test]
 fn dist_products_refuses_what_it_cannot_arrange() {
     let tmp = fresh("products-bad");
+    let repo = products_repo("products-bad-repo");
     let cross = tmp.join("cross");
     let out = tmp.join("products");
     fake_cross_outputs(&cross);
@@ -12679,7 +13145,7 @@ fn dist_products_refuses_what_it_cannot_arrange() {
         vec!["linux"],
         vec!["--os", "linux", "--from", f.as_str(), "--out", o.as_str()],
     ] {
-        let (code, _, stderr) = dist_products(&args);
+        let (code, _, stderr) = dist_products(&repo, &args);
         assert_eq!(code, 2, "{args:?}: {stderr}");
         assert!(stderr.contains("dist-products"), "{args:?}: {stderr}");
         assert!(!out.exists(), "{args:?} wrote {}", out.display());
@@ -12689,33 +13155,77 @@ fn dist_products_refuses_what_it_cannot_arrange() {
         cross.join("linux/lib/cirka/rt/x86_64-unknown-linux-gnu/pic/libcirka_rt.a"),
     )
     .unwrap();
-    let (code, _, stderr) =
-        dist_products(&["--os", "linux", "--from", c.as_str(), "--out", o.as_str()]);
+    let (code, _, stderr) = dist_products(
+        &repo,
+        &["--os", "linux", "--from", c.as_str(), "--out", o.as_str()],
+    );
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("pic/libcirka_rt.a"), "{stderr}");
     assert!(!out.join("linux").exists());
     // The windows runtime is the one of windows-mingw/rt/<msvc triple>/.
     std::fs::remove_file(cross.join("windows-mingw/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib"))
         .unwrap();
-    let (code, _, stderr) =
-        dist_products(&["--os", "windows", "--from", c.as_str(), "--out", o.as_str()]);
+    let (code, _, stderr) = dist_products(
+        &repo,
+        &["--os", "windows", "--from", c.as_str(), "--out", o.as_str()],
+    );
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("debug/cirka_rt.lib"), "{stderr}");
 }
 
-/// Without `--from` it builds through build-cross.sh: the three systems with
-/// the arguments of the plan (R4), and the msvc runtime of the mingw image
-/// from its stage `rust`.
+/// A `docker` on PATH that logs its arguments and makes what the three
+/// images' `docker cp` would copy out, windows-mingw's `/rt` included.
+fn fake_docker_for_products(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("docker");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+echo "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+    build) ;;
+    create) echo fakecid ;;
+    cp) case "$2" in
+        *:/rt)
+            mkdir -p "$3/x86_64-pc-windows-msvc/debug" "$3/aarch64-apple-darwin/debug" "$3/x86_64-apple-darwin/debug"
+            printf x > "$3/x86_64-pc-windows-msvc/cirka_rt.lib"
+            printf x > "$3/x86_64-pc-windows-msvc/debug/cirka_rt.lib"
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+                printf x > "$3/$t/libcirka_rt.a"
+                printf x > "$3/$t/debug/libcirka_rt.a"
+            done ;;
+        *:/lib/cirka/rt)
+            for f in "" debug/ pic/ pic-debug/; do
+                mkdir -p "$3/x86_64-unknown-linux-gnu/$f"
+                printf x > "$3/x86_64-unknown-linux-gnu/${f}libcirka_rt.a"
+            done ;;
+        *:/tests-win | *:/sdl3 | *:/moltenvk | *:/maps) mkdir -p "$3" ;;
+        *) printf x > "$3" ;;
+    esac ;;
+    rm | rmi) ;;
+    *) echo "unexpected: docker $*" >&2; exit 9 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// Without `--from` it builds through build-cross.sh only: the three systems
+/// with the arguments of the plan (R4), the runtime of windows-mingw
+/// through `windows-mingw --runtime`, and no Docker call that did not come
+/// from build-cross.sh (a fake `docker` logs them).
 #[test]
 fn dist_products_builds_the_three_systems_through_build_cross() {
     let script = read("scripts/dist-products.sh");
     for want in [
         "build linux --out \"$cross/linux\"",
-        "build windows-mingw --out \"$cross/windows-mingw\"",
+        "build windows-mingw --runtime --out \"$cross/windows-mingw\"",
         "build macos --runtime --sdk open --out \"$cross/macos\"",
         "scripts/build-cross.sh \"$@\"",
-        "docker build -f docker/Dockerfile.windows-mingw --target rust",
-        "docker cp \"$cid:/rt/msvc\"",
         "LC_ALL=C sort",
         "sha256sum -- \"$f\"",
         "cross=\"${from:-$root/docs/artifacts/cross}\"",
@@ -12723,13 +13233,7 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
     ] {
         assert!(script.contains(want), "dist-products.sh lacks {want:?}");
     }
-    // The stage it builds exists and makes /rt/msvc.
-    let mingw = read("docker/Dockerfile.windows-mingw");
-    assert!(mingw.contains("FROM tool AS rust"));
-    assert!(mingw.contains("cp \"target/rt-$m/$m/release/cirka_rt.lib\" /rt/msvc/cirka_rt.lib"));
-    assert!(mingw.contains("/rt/msvc/debug/cirka_rt.lib"));
     // The scripts of the tree are executable.
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(root().join("scripts/dist-products.sh"))
@@ -12737,5 +13241,123 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
             .permissions()
             .mode();
         assert!(mode & 0o111 != 0, "{mode:o}");
+    }
+    let tmp = fresh("products-build");
+    let repo = products_repo("products-build-repo");
+    let bin = fake_docker_for_products(&tmp);
+    let log = tmp.join("docker.log");
+    let out = tmp.join("products");
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(&log);
+        let mut cmd = Command::new("bash");
+        cmd.arg(repo.join("scripts/dist-products.sh"))
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("FAKE_DOCKER_LOG", &log)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            );
+        let r = cmd.output().unwrap();
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (
+            r.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+            calls,
+        )
+    };
+    let (code, stderr, calls) = run(&["--os", "all", "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}\n{calls:?}");
+    // Three builds of build-cross.sh, each `build`, `create`, the copies,
+    // `rm` and `rmi`; nothing else (no build of the stage `rust`).
+    let groups: Vec<&[String]> = {
+        let starts: Vec<usize> = (0..calls.len())
+            .filter(|&i| first_word(&calls[i]) == "build")
+            .collect();
+        assert_eq!(starts.len(), 3, "{calls:?}");
+        (0..3)
+            .map(|k| &calls[starts[k]..*starts.get(k + 1).unwrap_or(&calls.len())])
+            .collect()
+    };
+    for (g, (dockerfile, rt_copies)) in groups.iter().zip([
+        ("docker/Dockerfile.linux ", 0),
+        ("docker/Dockerfile.windows-mingw ", 1),
+        ("docker/Dockerfile.macos ", 1),
+    ]) {
+        let build = &g[0];
+        assert!(build.contains(&format!("-f {dockerfile}")), "{build}");
+        assert!(build.contains("--target artifact"), "{build}");
+        assert!(!build.contains("--target rust"), "{build}");
+        assert_eq!(first_word(&g[1]), "create", "{g:?}");
+        let n = g.len();
+        assert_eq!(first_word(&g[n - 2]), "rm", "{g:?}");
+        assert_eq!(first_word(&g[n - 1]), "rmi", "{g:?}");
+        for c in &g[1..n - 2] {
+            assert!(
+                first_word(c) == "create" || first_word(c) == "cp",
+                "{c} in {g:?}"
+            );
+        }
+        assert_eq!(
+            g.iter()
+                .filter(|c| c.starts_with("cp fakecid:/rt "))
+                .count(),
+            rt_copies,
+            "{dockerfile}: {g:?}"
+        );
+    }
+    assert!(
+        calls.iter().all(|c| !c.contains("cirka-products")),
+        "{calls:?}"
+    );
+    // The products are there, for the three systems, complete.
+    for os in ["linux", "windows", "macos"] {
+        let dir = out.join(os);
+        let mut want = product_files(os);
+        want.push("SHA256SUMS".to_string());
+        want.sort();
+        assert_eq!(files_under(&dir), want, "{os}");
+        check_sums(&dir);
+    }
+    // One system: one build.
+    let (code, stderr, calls) = run(&["--os", "windows", "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    let words: Vec<&str> = calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "cp", "cp", "cp", "cp", "rm", "rmi"],
+        "{calls:?}"
+    );
+    assert!(
+        calls[0].contains("-f docker/Dockerfile.windows-mingw "),
+        "{}",
+        calls[0]
+    );
+    assert!(calls[6].starts_with("cp fakecid:/rt "), "{calls:?}");
+}
+
+/// The text of `dist-products.sh` runs no `docker` command: only
+/// `build-cross.sh` knows the images (its comments may name them).
+#[test]
+fn dist_products_runs_no_docker_command() {
+    let script = read("scripts/dist-products.sh");
+    for (n, line) in script.lines().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        assert!(
+            !line.to_lowercase().contains("docker"),
+            "dist-products.sh line {}: {line}",
+            n + 1
+        );
     }
 }

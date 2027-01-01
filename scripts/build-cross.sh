@@ -33,8 +33,14 @@
 #             maps/cirka.cargo.json and maps/achc.cargo.json, cargo's messages
 #             of that re-link (the checker requires that only the binary
 #             itself was built again).
-#             Takes neither --runtime nor --tests (the tests are what it
-#             builds); check it with check-cross-artifacts.py windows-mingw
+#             Takes no --tests (the tests are what it builds); check it with
+#             check-cross-artifacts.py windows-mingw. With --runtime it also
+#             copies /rt out as rt/x86_64-pc-windows-msvc/cirka_rt.lib and
+#             debug/cirka_rt.lib: the runtime for the target the programs
+#             that cirka.exe links are for, which the image's stage `rust`
+#             builds in any case (scripts/dist-products.sh reads it there;
+#             without --runtime the calls and the files are the same as
+#             before)
 #   linux     docker/Dockerfile.linux (FEAT-0347, R4; 23-distribution.md 6.1):
 #             the Linux cirka and the runtime for x86_64-unknown-linux-gnu,
 #             built on ubuntu:22.04 (the floor of glibc 2.34 the Linux
@@ -46,7 +52,8 @@
 #             check-cross-artifacts.py linux
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
-#   --runtime also build the runtime library: for windows
+#   --runtime also build the runtime library (windows-mingw: copy out the one
+#             that the image always builds, see above): for windows
 #             rt/x86_64-pc-windows-msvc/cirka_rt.lib and .../debug/cirka_rt.lib
 #             (release and debug, the layout CIRKA_RUNTIME_DIR takes,
 #             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a and
@@ -152,8 +159,8 @@ if [ "$os" = windows-mingw-trial ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; 
     usage
     exit 2
 fi
-if [ "$os" = windows-mingw ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
-    echo "build-cross: windows-mingw takes neither --runtime nor --tests" >&2
+if [ "$os" = windows-mingw ] && [ "$tests" = 1 ]; then
+    echo "build-cross: windows-mingw takes no --tests (the tests are what it builds)" >&2
     usage
     exit 2
 fi
@@ -291,7 +298,11 @@ trap cleanup EXIT
 if [ "$os" = linux ]; then
     common=(--build-arg "RUST_CHANNEL=$channel")
 else
-    common=(--build-arg "RUST_CHANNEL=$channel" --build-arg "BUILD_RUNTIME=$runtime" --build-arg "CIRKA_COMMIT=$commit")
+    # windows-mingw builds its runtime in any case (the stage `rust`): its
+    # build arguments do not depend on --runtime, which only copies it out.
+    build_runtime="$runtime"
+    [ "$os" != windows-mingw ] || build_runtime=0
+    common=(--build-arg "RUST_CHANNEL=$channel" --build-arg "BUILD_RUNTIME=$build_runtime" --build-arg "CIRKA_COMMIT=$commit")
 fi
 
 echo "==> docker build docker/Dockerfile.$os (target artifact)"

@@ -11,12 +11,10 @@
 # it on the host, not in the dev container), into docs/artifacts/cross/<system>/:
 #   linux    build-cross.sh linux: docker/Dockerfile.linux on ubuntu:22.04:
 #            bin/cirka and the runtime x86_64-unknown-linux-gnu in four flavours
-#   windows  build-cross.sh windows-mingw: cirka.exe built for gnullvm with
-#            llvm-mingw (no Microsoft file); and the runtime for
-#            x86_64-pc-windows-msvc, release and debug, which that system builds
-#            (the stage `rust` of docker/Dockerfile.windows-mingw) but does not
-#            copy out: this script builds that stage, which Docker has cached
-#            from the first build, and copies /rt/msvc out of it
+#   windows  build-cross.sh windows-mingw --runtime: cirka.exe built for gnullvm
+#            with llvm-mingw (no Microsoft file), and the runtime for
+#            x86_64-pc-windows-msvc, release and debug (only build-cross.sh
+#            knows the images; this script runs no Docker command itself)
 #   macos    build-cross.sh macos --runtime --sdk open: the universal cirka, and
 #            the runtime for aarch64-apple-darwin and x86_64-apple-darwin,
 #            release and debug (the Open SDK of dist/pins.toml)
@@ -24,6 +22,11 @@
 # one directory per system (linux/, windows-mingw/, macos/), and the files are
 # only arranged. The windows runtime is then DIR/windows-mingw/rt/
 # x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib}.
+#
+# The standard library and the C header are not built: with and without --from
+# they always come from the checkout this script runs in, so the caller builds
+# and arranges from the same commit (release.yml builds its own products,
+# decision D6).
 #
 # It writes OUT/<os>/ (default OUT docs/artifacts/products, not in git) with
 # only what the archives ship: no achc, no test binary, no SDL3 or MoltenVK
@@ -35,10 +38,19 @@
 #   macos    bin/cirka
 #            lib/cirka/rt/<triple>/{libcirka_rt.a,debug/libcirka_rt.a}
 #            for aarch64-apple-darwin and x86_64-apple-darwin
-# and OUT/<os>/SHA256SUMS: `sha256sum` lines of every file but itself, the paths
-# relative to OUT/<os>/ and sorted bytewise (LC_ALL=C). The standard library of
-# lib/cirkalang/ is not here: dist-archive.sh takes it from the tree, by
-# `lib_roots()`. Only OUT/<os>/ of the requested systems is replaced.
+# and, for every OS, the standard library and the header of the checkout:
+#   lib/cirkalang/<root>/...   the git-tracked files (`git ls-files`) of each
+#                              directory that lib_roots() of
+#                              crates/cirka/src/lib.rs names, the same bytes,
+#                              mode 644 (23 section 8.2: not a list written
+#                              here: the names are read from that function)
+#   lib/cirka/include/cirka_lib.h
+#                              crates/cirka-runtime/include/cirka_lib.h
+# so that the archives (dist-archive.sh, R5) and the image (FEAT-0348) take
+# everything from this directory and nothing from the tree again. OUT/<os>/
+# SHA256SUMS lists every file but itself as `sha256sum` lines, the paths
+# relative to OUT/<os>/ and sorted bytewise (LC_ALL=C). Only OUT/<os>/ of the
+# requested systems is replaced.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -116,32 +128,57 @@ cross="${from:-$root/docs/artifacts/cross}"
 rt_msvc=x86_64-pc-windows-msvc
 rt_linux=x86_64-unknown-linux-gnu
 
-# Builds one system with build-cross.sh (not with --from).
+driver_lib=crates/cirka/src/lib.rs
+header=crates/cirka-runtime/include/cirka_lib.h
+
+# The standard library of the checkout, as one path per line relative to the
+# checkout: the git-tracked files of each directory that lib_roots() of the
+# driver names (the names are the `lib_dir().join("NAME")` of its body, not a
+# list written here). It stops with a message when the function names no
+# directory, a name is not a plain directory name, or a directory has no
+# tracked file or one of them is not in the tree. It is run before anything is
+# built.
+library_files() {
+    local names name files f all=""
+    [ -f "$driver_lib" ] || { echo "dist-products: $driver_lib is missing" >&2; exit 1; }
+    names="$(sed -n '/^pub fn lib_roots()/,/^}/p' "$driver_lib" \
+        | grep -v '^[[:space:]]*//' \
+        | sed -n 's/.*lib_dir()\.join("\([^"]*\)").*/\1/p' || true)"
+    if [ -z "$names" ]; then
+        echo "dist-products: lib_roots() in $driver_lib names no directory (lib_dir().join(\"NAME\"))" >&2
+        exit 1
+    fi
+    while IFS= read -r name; do
+        case "$name" in
+            "" | . | .. | *[!A-Za-z0-9._-]*)
+                echo "dist-products: lib_roots() names '$name', which is not a plain directory name" >&2
+                exit 1
+                ;;
+        esac
+        files="$(git ls-files -z -- "lib/cirkalang/$name/" | tr '\0' '\n')" \
+            || { echo "dist-products: git ls-files failed in $root" >&2; exit 1; }
+        if [ -z "$files" ]; then
+            echo "dist-products: lib_roots() names $name, but lib/cirkalang/$name/ has no tracked file" >&2
+            exit 1
+        fi
+        while IFS= read -r f; do
+            if [ ! -f "$f" ]; then
+                echo "dist-products: the tracked file $f is missing from the checkout" >&2
+                exit 1
+            fi
+        done <<< "$files"
+        all="$all$files"$'\n'
+    done <<EOF
+$names
+EOF
+    printf '%s' "$all"
+}
+
+# Builds one system with build-cross.sh (not with --from): this script runs no
+# Docker command of its own.
 build() {
     echo "==> dist-products: build-cross.sh $*"
     scripts/build-cross.sh "$@"
-}
-
-# The runtime for x86_64-pc-windows-msvc of docker/Dockerfile.windows-mingw: its
-# stage `rust` builds it (the release and the debug flavour) and
-# build-cross.sh windows-mingw does not copy it out. The stage is the one the
-# build before this made (the same Dockerfile, the same RUST_CHANNEL, the
-# sources of the same tree), so Docker finds it in its cache.
-windows_runtime() {
-    local dest="$1" channel tag cid=""
-    channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-    [ -n "$channel" ] || { echo "dist-products: no channel in rust-toolchain.toml" >&2; exit 1; }
-    tag="cirka-products-rt:$$"
-    echo "==> dist-products: the $rt_msvc runtime (docker/Dockerfile.windows-mingw, stage rust)"
-    export DOCKER_BUILDKIT=1
-    docker build -f docker/Dockerfile.windows-mingw --target rust \
-        --build-arg "RUST_CHANNEL=$channel" -t "$tag" "$root"
-    cid="$(docker create "$tag")"
-    rm -rf "${dest:?}/rt"
-    mkdir -p "$dest/rt"
-    docker cp "$cid:/rt/msvc" "$dest/rt/$rt_msvc"
-    docker rm "$cid" >/dev/null 2>&1 || true
-    docker rmi "$tag" >/dev/null 2>&1 || true
 }
 
 # The files of a system, as `<mode> <path in the build output> <path in
@@ -204,19 +241,31 @@ EOF
     done <<EOF
 $list
 EOF
+    # The standard library and the header, from this checkout.
+    while IFS= read -r src; do
+        mkdir -p "$out/$name/$(dirname "$src")"
+        cp "$src" "$out/$name/$src"
+        chmod 644 "$out/$name/$src"
+    done <<EOF
+$lib_list
+EOF
+    mkdir -p "$out/$name/lib/cirka/include"
+    cp "$header" "$out/$name/lib/cirka/include/cirka_lib.h"
+    chmod 644 "$out/$name/lib/cirka/include/cirka_lib.h"
     write_sums "$out/$name"
     echo "==> $out/$name"
     cat "$out/$name/SHA256SUMS"
 }
 
+# Before any build: a checkout whose library cannot be shipped stops here.
+lib_list="$(library_files)"
+[ -f "$header" ] || { echo "dist-products: $header is missing" >&2; exit 1; }
+
 for name in $systems; do
     if [ -z "$from" ]; then
         case "$name" in
             linux) build linux --out "$cross/linux" ;;
-            windows)
-                build windows-mingw --out "$cross/windows-mingw"
-                windows_runtime "$cross/windows-mingw"
-                ;;
+            windows) build windows-mingw --runtime --out "$cross/windows-mingw" ;;
             macos) build macos --runtime --sdk open --out "$cross/macos" ;;
         esac
     fi
