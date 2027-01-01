@@ -630,9 +630,19 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 ### 10.1 ファイルとトリガー
 
 - 新しい `.github/workflows/release.yml`。**既存の `ci.yml` は変えない** (`ci/**` のブランチだけで動く)。
-- `on: push: tags: ["cirkalang-v*"]`。最初のジョブ `plan` が、タグが `^cirkalang-v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$` に合い (先頭の 0 は拒む) (**`0.x.y` のすべてを受け、1 以上の版は拒む**)、版 (`cirkalang-v` を除いた部分) が `Cargo.toml` のワークスペースの版 (`-dev` なし) と **`CHANGELOG.md` の節** と一致することを確かめる。合わなければ止める。
-- `on: workflow_dispatch` (入力 `dry_run`、既定 true): 同じ流れを、公開のジョブを除いて動かす。ワークフローの試験にだけ使う。**公開のジョブは `push` のタグのときだけ動く。**
+- `on: push: tags: ["cirkalang-v*"]`。最初のジョブ `plan` は `scripts/release-plan.py` を動かし (作ったとおり。ADR-428)、次を順に確かめる。1 つでも合わなければ「`release-plan: <検査>: <理由>`」の 1 行で止め (終了コード 1。使い方の誤りは 2)、何も出力しない。
+  1. タグが `^cirkalang-v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$` に合う (先頭の 0 は拒む) (**`0.x.y` のすべてを受け、1 以上の版は拒む**)。
+  2. 版 (`cirkalang-v` を除いた部分) が `Cargo.toml` の `[workspace.package] version` と **完全に等しい**。`0.1.1-dev` は拒む (リリースのコミットが版を上げる)。
+  3. `CHANGELOG.md` に、行がちょうど `## CirkaLang v<版>` の見出しがある。
+  4. **タグのコミットが `origin/main` の祖先である** (`git merge-base --is-ancestor`。ワークフローは `main` を `git fetch` してから `$GITHUB_SHA` と `origin/main` を渡す)。ブランチに載っていないコミットのタグからは公開しない。渡された値は、比べる前に `git rev-parse --verify --quiet <値>^{commit}` でコミットにする (コミットの id でも、注記付きタグのオブジェクトの id でもよい)。40 桁の小文字の 16 進でないとき、コミットにならないとき (値を名指して止める。閉じて失敗する)、git が比べられないときも止める。**この検査は、そのタグの `release.yml` と `release-plan.py` が動かすので、間違い (違うコミットへのタグ) を捕まえるもので、それらを書き換えて push する人を止めるものではない。** 後者は、所有者の選択として、`cirkalang-v*` のタグを作れる人を限るリポジトリのルール (tag ruleset) で止める (リポジトリの設定。要確認)。
+  5. 同じ版の Release がない (§10.7)。
+  6. `latest` の判定 (§10.7)。
+
+  `plan` の出力は `version`・`tag`・`latest`・`publish` (`key=value`。`$GITHUB_OUTPUT` にも足す)。タグの実行では `publish=true` になる。
+- `on: workflow_dispatch` (入力 `dry_run`、既定 true。入力は記録のためだけで、何も変えない): 同じ流れを、公開のジョブを除いて動かす。ワークフローの試験にだけ使う。**`plan` は `--dispatch` で動き、`version` は `Cargo.toml` の版そのまま (`-dev` のままで、ドライランのアーカイブの名前に使う)、`latest=false`・`publish=false` で、タグの確認 (1〜6) は飛ばす。公開のジョブは `push` のタグのときだけ動く。**
 - `concurrency: release-${{ github.ref }}` (中止しない)。
+- **`release.yml` は `ci/**` のブランチでは動かない** (トリガーはタグと dispatch だけ)。その検査は静的な試験 `tests/dist.rs` (`misc`。§10.2 の末尾) が受け持つ。
+- **`release.yml` が main に入ったあとは、タグの push がこのワークフローを動かす。版のタグ (`cirkalang-v0.0.N`) も含め、所有者の許可なしにタグを push しない。**
 
 ### 10.2 ジョブ
 
@@ -651,6 +661,36 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - 公開の 2 ジョブは `needs: [scan, test]`。1 つでも落ちたら、何も作らない。
 - **歯止めはタグ。** 公開の 2 ジョブは、所有者が許して push したタグから始まる。承認者を置く環境の承認は **求めない** (所有者が許したタグの push が承認である)。環境 `release` は使うが、**必須の承認者は設定しない**。設定できるなら、環境がデプロイできるブランチ・タグを `cirkalang-v*` のタグに限る (**要確認**: リポジトリの設定)。
 - **Release の作成** は AGENTS.md の「タグとリリースの公開は利用者の確認を得てから」と、これまでの運用 (タグだけ。GitHub の Release は作らない) とは別の、所有者の今回の指示である。
+
+**`publish-release` の手順 (作ったとおり、FEAT-0347 R1):**
+
+0. この版のタグの Release がすでにあれば (下書きも。このジョブのトークンは下書きを見られるが、`plan` のは見られない)、名指して止める。**既存の Release は消さず・直さず・上書きしない** (§10.7)。
+1. 成果物 `archives` を取る。
+2. `gh release create "$TAG" --verify-tag --draft --title "CirkaLang v$VERSION" --notes-file <CHANGELOG の節>` で **下書き** を作り、`*.tar.xz`・`*.zip`・`*.sha256`・`SHA256SUMS` を付ける。注記は `scripts/release-notes.py` が `CHANGELOG.md` の節から切る。アーカイブと `.sha256` の数が合わないとき、`SHA256SUMS` がないときは作らない。
+3. `gh release download "$TAG"` を空のディレクトリへ行い、ファイルの集合が送ったものと同じこと、`SHA256SUMS` の名前が各アーカイブと同じこと、`sha256sum -c SHA256SUMS` と各 `.sha256` を確かめる。
+4. そのあとでだけ `gh release edit "$TAG" --draft=false --latest=<plan の latest>`。
+
+3 で落ちたら下書きのままジョブが落ちる。値 (`TAG`・`VERSION`・`LATEST`・`GH_TOKEN`・`GH_REPO`) は `env:` で渡し、`run:` の中に `${{ }}` を書かない。`GH_TOKEN` (`github.token`) は `plan` (Release の一覧を読むだけ) とこのジョブにだけある。このジョブのチェックアウトは `persist-credentials: false` (書き込みの権限のトークンを `.git` に残さない)。
+
+**今のところ本物なのは `plan` と `publish-release` だけである。`products`・`archives`・`scan`・`test` は、作るまで失敗で閉じる stub** (1 ステップが `::error::` を出して `exit 1`。R4・R5・R2 と R7・R8 が本物にする)。どのジョブも、することをしないまま成功にはならない。`image-build` と `publish-image` は FEAT-0348 の単位で、`release.yml` には `archives` と `scan` のあいだ・`publish-release` の隣に、同じ歯止めで足す。
+
+**静的な検査 (`scripts/check-release-workflow.py`、ADR-428。CI の別の段ではなく `tests/dist.rs` が動かす):** 厳しい YAML の部分集合 (ブロックの写像と列・素の値か引用した値・`|` のブロック・`needs` と `tags` の `[a, b]`) だけを読み、アンカー・エイリアス・タグ・他の流れ形・`>` のブロック・タブ・重複したキーなど、知らない構文は **失敗にして飛ばさない**。規則:
+
+- (a) 全体の権限がちょうど `contents: read`。
+- (b) `contents: write` は `publish-release` の 1 ジョブだけ。`packages`・`id-token`・`attestations` の write は `publish-image` (FEAT-0348) だけ。`write-all` と他の write はなし。
+- (c) `uses:` は 3 つの `actions/*` だけで、40 桁の小文字の SHA が `ci.yml` と同じ。
+- (d) write のあるジョブは `scan`・`test` を `needs` し、環境 `release` を持ち、`if` が `github.event_name == 'push'`・`startsWith(github.ref, 'refs/tags/cirkalang-v')`・`needs.plan.outputs.publish == 'true'` を、最上位の `&&` の項として要求する (`||`・`!`・`inputs.`・`workflow_dispatch` は拒む)。
+- (e) トリガーは `push` の `tags: [cirkalang-v*]` (`branches` なし) と `workflow_dispatch` だけ。
+- (f) `cancel-in-progress` は false。
+- (g) `secrets` という語がどこにもない (`secrets.X`・`secrets['X']`・`toJSON(secrets)`・キー。`\bsecrets\b`)。write のあるジョブと `plan` の外では、`github` コンテキストは `github.<名前>` (`<名前>` は `token` でない。大文字小文字を問わず、ドットのまわりの空白は可) の形だけ。添字 `github[…]` (`github[format('{0}', 'token')]` など)・`github.*`・裸の `github` (`toJSON(github)`・`${{ github }}`) はトークンの使用とみなして拒む。`${{ }}` の中すべてと、すべての `if` の値全体 (`${{ }}` がなくても式) を調べる。`GITHUB_SHA` や `${{ }}` の外の `github.com` は式でないので対象外。
+- (h) write のあるジョブとその `steps`、それが (間接に) `needs` するジョブの `if` に `always()`・`failure()`・`cancelled()` がない (落ちた、または取り消された `scan`・`test` を通してしまうため)。
+- (i) `continue-on-error` がどこにもない (落ちた `scan`・`test` を緑にするため)。
+- (j) `run`・`shell`・`working-directory` の値に `${{` がない (注入)。ステップ・ジョブの `defaults.run`・ワークフローの `defaults.run` のどこでも。値は `env:` で渡す。
+- (k) ジョブと各ステップの `if` に `${{` があるなら、前後の空白を除いて、ちょうど 1 つの `${{ … }}` で、中に `${{` も `}}` もない。`${{ }}` のまわりに文字があると、GitHub はそれを式でなく **文字列** と見て、空でない文字列は真になる (例: `… && ${{ needs.plan.outputs.publish == 'true' }}`、`${{ success() }} || true`)。
+- (l) ジョブの鎖: `scan` は `archives` を、`test` は `scan` を `needs` し、どちらも `if` を持たない (R8 が頼る)。
+- (m) `m-key-case`: 構造のキーは小文字。対象は最上位と `on` の下のすべて、ジョブ id と各ジョブの写像、`permissions`・`defaults` (と `defaults.run`)・`concurrency`・`environment`・`strategy`、各ステップの写像。`env`・`with`・`outputs` の中のキーはワークフローが選ぶ名前なので対象外。**この規則は GitHub がキーの大文字小文字をどう扱うかに依らない**: 小文字でないキーは (GitHub が同じに読むかどうかに関わらず) 拒み、`Continue-On-Error` や `Permissions` のような綴りで他の規則をすり抜けさせない。
+
+試験 `tests/dist.rs` (`misc`) は、本物の `release.yml` が通ることと、規則ごとに壊した写し (置き換えが 1 回で当たらなければ試験が落ちる) が落ちることを確かめる。`products`・`archives`・`scan`・`test` が stub で `exit 1` することの試験もある (R8 が外す)。
 
 ### 10.3 アクションの固定
 
@@ -683,8 +723,10 @@ Release とイメージは、(1) FEAT-0347・FEAT-0348 のチケットがレビ�
 
 ### 10.7 版とタグ
 
-- 始まるタグ: **`cirkalang-v0.x.y` のすべて** (`x`・`y` は数字)。**1 以上の版 (`cirkalang-v1.0.0` など) は拒む** (仕様が固定されたあとの別の判断)。どのタグを打つかは、AGENTS.md の運用と所有者の許可に従う。
-- イメージのタグ: 軽いイメージは `<version>` (例 `0.1.1`) と `latest`、クロスイメージは `<version>-cross` と `cross`。**タグを指定しない人が軽いイメージを得る。`latest` と `cross` は、その版が、すでにある Release の中で最高のときだけ動かす** (`plan` が既存のタグを版の順に並べて比べる。古い版の再ビルドや、遅れて打った古い系列のタグでは `latest` を動かさない)。**既存の版のタグを上書きしない**。
+- 始まるタグ: **`cirkalang-v0.x.y` のすべて** (`x`・`y` は数字)。**1 以上の版 (`cirkalang-v1.0.0` など) は拒む** (仕様が固定されたあとの別の判断)。どのタグを打つかは、AGENTS.md の運用と所有者の許可に従う。**`release.yml` が main に入ったあとは、タグの push がワークフローを動かすので、版のタグ (`cirkalang-v0.0.N`) も含め、所有者の許可なしにタグを push しない。**
+- **同じ版の Release がすでにあれば、`plan` が `already-released` で止める。上書きも、消して作り直しもしない。** 下書きの Release は `plan` のトークンには見えないので、`publish-release` の最初のステップが止める (§10.2)。
+- **`latest` の判定 (`scripts/release-plan.py`、作ったとおり):** その版が、既存の **すべてのタグと Release の版より高い** ときだけ `latest=true`。比べる相手は `git ls-remote --tags` のタグ (`--tags` のファイル) と `gh release list` の Release (`--releases` のファイル。下書きは除き、件数の上限を 1000 にして、満ちたら失敗)。版は数の順に比べる (`0.1.10` は `0.1.9` より高い)。現在のタグは除く。Release のないタグも相手に入る (未公開でも高い版があれば `latest` を動かさない)。タグの形でない行は無視し、名指す。GitHub の Release の `latest` の印は、この値を `gh release edit --latest=` に渡す。
+- イメージのタグ: 軽いイメージは `<version>` (例 `0.1.1`) と `latest`、クロスイメージは `<version>-cross` と `cross`。**タグを指定しない人が軽いイメージを得る。`latest` と `cross` は、上の判定が true のとき (その版が、すでにあるタグと Release のどれよりも高いとき) だけ動かす** (古い版の再ビルドや、遅れて打った古い系列のタグでは `latest` を動かさない)。**既存の版のタグを上書きしない**。
 - イメージの名前: `ghcr.io/<owner>/cirka` (`<owner>` は `github.repository_owner` の小文字)。OCI のラベル (`org.opencontainers.image.source`・`version`・`licenses`) を付ける。パッケージの公開範囲は初回は非公開なので、所有者が公開に変える (**要確認**)。
 
 ## 11. 実装の単位
