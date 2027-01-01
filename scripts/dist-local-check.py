@@ -10,19 +10,24 @@ to publish, before they are published (R8's runbook calls it). CI never runs it
 with real values: the tests give it a fake env file.
 
 The values. From the env file, only the keys that start with CIRKA_REMOTE_, in
-the order of their first line: `KEY=VALUE` lines (white space around the `=`
-is allowed, and an `export ` in front is dropped), with one pair of
-surrounding quotes stripped from the value; comments, blank lines and other
-keys are ignored. A line that starts with CIRKA_REMOTE_ (after an optional
-`export `) and cannot be read as `KEY=VALUE` is a usage error (exit 2) that
-names only its line number, never its content. A key may be given on several
-lines: every distinct non-empty value of every line is searched, not only the
-last. The inline comment of a line is cut from the raw text after the `=`, at
-the first `#` that is at the start or follows white space, and only then is the
-rest stripped and unquoted: `KEY=   # set me` is an empty value. A value with
-such a comment is searched both with the comment cut off and as given. This is
-what the script does; it does not claim to read the file as scripts/env.sh
-does.
+the order of their first line. The file is UTF-8 text (a BOM on its first line
+is dropped), split into lines at CR LF, CR or LF. A comment line (its first
+character after leading white space is `#`) is ignored. Any other line that
+holds CIRKA_REMOTE_ anywhere must read as `KEY=VALUE` with a CIRKA_REMOTE_ key
+(white space around the `=` is allowed, and an `export ` in front is dropped):
+a line that does not (a zero-width space or a quote before the key, `readonly
+KEY=`, another key whose value mentions the prefix) is a usage error (exit 2)
+that names only its line number, never its content. An env file with no
+CIRKA_REMOTE_ key is a usage error too. Lines without the prefix (other keys,
+blank lines) are ignored. One pair of surrounding quotes is stripped from a
+value. A key may be given on several lines: every distinct non-empty value of
+every line is searched, not only the last. The inline comment of a line is cut
+from the raw text after the `=`, at the first `#` that is at the start or
+follows white space, and only then is the rest stripped and unquoted:
+`KEY=   # set me` is an empty value. A value with such a comment is searched
+both with the comment cut off and as given; when the cut leaves an open quote
+(`KEY="  #abc"`), only the uncut form is searched. This is what the script
+does; it does not claim to read the file as scripts/env.sh does.
 
 What is searched: every regular file of each argument, and every entry's path.
 An argument is an archive (.tar.xz, .tar.gz, .zip), read in memory, or an
@@ -31,12 +36,21 @@ searched as text. The metadata of an archive is searched as text too: of a tar
 member its user and group names and every key and value of its PAX headers (the
 global ones count once for the archive); of a zip the archive comment and each
 entry's comment, central extra field and local-header extra field; of a
-.tar.gz the gzip header's file name, comment and extra field; of a tar the
-bytes after its end (from the first zero block to the end of the decompressed
-stream). A match in a member's metadata counts that member as a file; a match
-in the zip's archive comment, the tar's global PAX headers, the gzip header or
-the bytes after the tar's end counts one file for the archive. An unpacked
-directory has none.
+.tar.gz the file name, comment and extra field of the header of every gzip
+member; of a tar the bytes from the end of its last member to the end of the
+decompressed stream (so the end marker and the block that tarfile took when it
+looked for a next header are searched too); of a zip every byte that no part of
+its structure covers (a prefix before the first local header, a gap between
+entries, the bytes after the end record). The structure of a zip: each entry's
+local header, name, extra field, compressed data and data descriptor (flag bit
+3, with or without the signature, 32-bit or ZIP64 sizes), the central
+directory, the ZIP64 end record with its locator, and the end record with its
+comment; a zip whose structure overlaps itself or points outside the file is
+a usage error, as a zip that cannot be read. A match in a member's metadata
+counts that member as a file; a match in the zip's archive comment or in its
+uncovered bytes, the tar's global PAX headers, a gzip header or the bytes after
+the tar's last member counts one file for the archive. An unpacked directory
+has none.
 
 A match: the value, case-insensitively, as a whole token (the character before
 and the character after, where there is one, is not an ASCII letter or digit);
@@ -57,9 +71,19 @@ of scripts/dist-scan.py (`is_binary`: ELF, Mach-O, PE, ar).
   our binaries       every other binary (cirka, the runtimes, ...)
   text files         everything else
 
-A string is a run of 8 or more string characters, the match included. String
-characters are the printable ASCII bytes (0x20 to 0x7E) and the bytes from
-0x80 on (UTF-8); in UTF-16LE, the code units from 0x20 on, except 0x7F to 0x9F.
+A string is a run of 8 or more string characters, the match included; the
+characters are counted, not the bytes. A string character in UTF-8 is a
+printable ASCII byte (0x20 to 0x7E) or a well-formed sequence of a non-ASCII
+character (what Python's strict decoder accepts: no overlong form, no
+surrogate, at most U+10FFFF) that is not a C1 control (U+0080 to U+009F) and
+not a noncharacter (U+FDD0 to U+FDEF, U+xxFFFE, U+xxFFFF); such a sequence is
+one character. Any other byte ends the run: a stray continuation byte, a lead
+byte without its continuations, C0, C1, F5 to FF, 0x7F. In UTF-16LE a string
+character is a code unit 0x0020 to 0x007E, a non-ASCII BMP code point that is
+not a C1 control, a noncharacter or a surrogate, or a valid surrogate pair (one
+character); a lone surrogate ends the run. The characters of the match must be
+string characters for the match to be inside a string (machine code is full of
+bytes from 0x80 on that are not well-formed text).
 
 What fails (the key's count): every match in a text file, in a path and in a
 link target; every match in our binaries, inside a string or not; a match
@@ -86,9 +110,11 @@ import importlib.util
 import os
 import re
 import stat
+import struct
 import sys
 import tarfile
 import zipfile
+import zlib
 
 sys.dont_write_bytecode = True
 
@@ -147,43 +173,57 @@ def cut_comment(raw):
     return raw if m is None else raw[: m.start()]
 
 
+def open_quote(text):
+    """A text that starts with a quote and does not end with the same quote
+    (a cut that left an open quote)."""
+    return text[:1] in ("\"", "'") and not (len(text) >= 2 and text[-1] == text[0])
+
+
+# A line of the env file that sets a CIRKA_REMOTE_ key: optional white space
+# and `export `, the key, optional white space, `=`, the rest.
+KEY_LINE = r"[ \t]*(?:export[ \t]+)?(CIRKA_REMOTE_[A-Za-z0-9_]*)[ \t]*=(.*)"
+COMMENT_LINE = r"[ \t]*#.*"
+LINE_END = re.compile(r"\r\n|\r|\n")
+
+
 def read_env(path):
     """[(key, [value, ...])] of the CIRKA_REMOTE_ keys, in the order of their
-    first line. The values of a key are every distinct non-empty value that a
+    first line. The file is UTF-8 text (a BOM on the first line is dropped),
+    split into lines at CR LF, CR or LF. A line is a comment when its first
+    character after leading white space is `#`: it is ignored. Any other line
+    that holds CIRKA_REMOTE_ anywhere must read as a CIRKA_REMOTE_ key with `=`
+    (after an optional `export `); a line that does not is a usage error that
+    names its line number only. A file with no CIRKA_REMOTE_ key is a usage
+    error too. The values of a key are every distinct non-empty value that a
     line gives it: the raw text after the `=` with its inline comment cut off
-    (then stripped and unquoted), and, when the line has a comment and a value
-    before it, the value as given; the list is empty when every line for the
-    key is empty. A CIRKA_REMOTE_ line that is not `KEY=VALUE` is a usage
-    error that names its line number only."""
+    (then stripped and unquoted; not searched when the cut leaves an open
+    quote), and the value as given; the list is empty when every line for the
+    key is empty."""
     try:
         with open(path, "rb") as f:
-            text = f.read().decode("utf-8")
+            text = f.read().decode("utf-8-sig")
     except (OSError, UnicodeDecodeError):
         raise Usage("--env: the file cannot be read as UTF-8 text")
     values = {}
-    for number, raw in enumerate(text.split("\n"), 1):
-        # Leading white space and `export ` dropped, the key up to the first
-        # `=` (white space around it allowed), the value after it.
-        line = raw.lstrip()
-        if line == "" or line.startswith("#"):
+    for number, line in enumerate(LINE_END.split(text), 1):
+        if whole(COMMENT_LINE, line, re.S) is not None or KEY_PREFIX not in line:
             continue
-        m = re.match(r"export\s+", line)
-        if m is not None:
-            line = line[m.end() :]
-        key, sep, value = line.partition("=")
-        key = key.strip()
-        if not sep or whole(r"[A-Za-z0-9_]+", key) is None:
-            if line.startswith(KEY_PREFIX):
-                raise Usage(f"--env: line {number} cannot be read as KEY=VALUE")
-            continue
-        if not key.startswith(KEY_PREFIX):
-            continue
+        m = whole(KEY_LINE, line, re.S)
+        if m is None:
+            raise Usage(f"--env: line {number} cannot be read as KEY=VALUE")
+        key, value = m.group(1), m.group(2)
         given = values.setdefault(key, {})
-        cut = unquote(cut_comment(value).strip())
-        if cut == "":
+        cut = cut_comment(value).strip()
+        if unquote(cut) == "":
             continue  # the whole value is a comment (or empty)
-        for v in (cut, unquote(value.strip())):
-            given[v] = None
+        forms = [unquote(value.strip())]
+        if not open_quote(cut):
+            forms.insert(0, unquote(cut))
+        for v in forms:
+            if v != "":
+                given[v] = None
+    if not values:
+        raise Usage("--env: no CIRKA_REMOTE_ key")
     return [(key, list(given)) for key, given in values.items()]
 
 
@@ -272,61 +312,171 @@ def tar_meta(m, global_headers):
     return out
 
 
-def gzip_header_texts(f):
-    """The texts of the first member's gzip header: its extra field, file name
-    and comment (RFC 1952: FLG bits FEXTRA, FNAME, FCOMMENT). Raises ValueError
-    when the header is not a gzip header."""
-    head = f.read(10)
-    if len(head) != 10 or head[:2] != b"\x1f\x8b":
-        raise ValueError("not a gzip header")
+def gzip_header(data, pos):
+    """([extra, name, comment], the offset of the deflate stream) of the gzip
+    member header at `pos` (RFC 1952: FLG bits FEXTRA, FNAME, FCOMMENT, and the
+    two bytes of FHCRC are skipped). Raises ValueError when it is not one."""
+    head = data[pos : pos + 10]
+    if len(head) != 10 or head[:2] != b"\x1f\x8b" or head[2] != 8:
+        raise ValueError("not a gzip member")
     flags = head[3]
+    p = pos + 10
     out = []
     if flags & 0x04:  # FEXTRA: a 2-byte little-endian length, then that many bytes
-        length = f.read(2)
-        if len(length) != 2:
+        if p + 2 > len(data):
             raise ValueError("short gzip header")
-        out.append(f.read(length[0] | (length[1] << 8)))
+        size = data[p] | (data[p + 1] << 8)
+        p += 2
+        if p + size > len(data):
+            raise ValueError("short gzip header")
+        out.append(data[p : p + size])
+        p += size
     for bit in (0x08, 0x10):  # FNAME, FCOMMENT: zero-terminated
         if flags & bit:
-            text = bytearray()
-            while True:
-                b = f.read(1)
-                if b == b"":
-                    raise ValueError("short gzip header")
-                if b == b"\x00":
-                    break
-                text += b
-            out.append(bytes(text))
-    return out
+            z = data.find(b"\x00", p)
+            if z < 0:
+                raise ValueError("short gzip header")
+            out.append(data[p:z])
+            p = z + 1
+    if flags & 0x02:  # FHCRC
+        p += 2
+    if p > len(data):
+        raise ValueError("short gzip header")
+    return out, p
 
 
-def zip_local_extra(raw, info):
-    """The extra field of a zip entry's local header: 30 bytes, then the name,
-    then the extra field (whose length is the header's own, not the central
-    directory's)."""
-    raw.seek(info.header_offset)
-    head = raw.read(30)
-    if len(head) != 30 or head[:4] != b"PK\x03\x04":
-        raise ValueError("bad local header")
-    name_len = head[26] | (head[27] << 8)
-    extra_len = head[28] | (head[29] << 8)
-    raw.seek(info.header_offset + 30 + name_len)
-    return raw.read(extra_len)
+def gzip_header_texts(data):
+    """The texts of the headers of every member of a gzip file: the extra
+    field, file name and comment of each. Each member is parsed, inflated
+    (the output is dropped) to find where it ends, and its 8-byte trailer
+    skipped; zero bytes after the last member are allowed, anything else that
+    is not a gzip member raises ValueError."""
+    out = []
+    pos = 0
+    while True:
+        texts, p = gzip_header(data, pos)
+        out.extend(texts)
+        inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+        while not inflate.eof:
+            if p >= len(data):
+                raise ValueError("truncated gzip member")
+            chunk = data[p : p + 65536]
+            inflate.decompress(chunk)
+            p += len(chunk)
+        pos = p - len(inflate.unused_data) + 8
+        if pos > len(data):
+            raise ValueError("truncated gzip trailer")
+        if pos == len(data):
+            return out
+        if data[pos : pos + 2] != b"\x1f\x8b":
+            if data.count(0, pos) != len(data) - pos:
+                raise ValueError("not a gzip member")
+            return out
+
+
+def zip_descriptor_len(raw, at, info):
+    """The length of the data descriptor at `at` (flag bit 3): with or without
+    the `PK\\x07\\x08` signature, with 32-bit or ZIP64 sizes; its sizes must
+    be the entry's own."""
+    raw.seek(at)
+    block = raw.read(28)
+    for sig in (4, 0):
+        if sig and block[:4] != b"PK\x07\x08":
+            continue
+        for fmt in ("<LLL", "<LQQ"):
+            size = struct.calcsize(fmt)
+            fields = block[sig : sig + size]
+            if len(fields) == size:
+                _, compressed, plain = struct.unpack(fmt, fields)
+                if compressed == info.compress_size and plain == info.file_size:
+                    return sig + size
+    raise ValueError("bad data descriptor")
+
+
+def zip_layout(raw, infos):
+    """([the extra field of each entry's local header], [the bytes that no
+    part of the zip's structure covers]). The structure: each entry's local
+    header (30 bytes, name, extra), compressed data and data descriptor, the
+    central directory, the ZIP64 end record with its locator when present, and
+    the end record with its comment. Raises ValueError when the structure
+    overlaps itself or points outside the file."""
+    raw.seek(0, 2)
+    size = raw.tell()
+    base = max(0, size - 0xFFFF - 22)
+    raw.seek(base)
+    tail = raw.read()
+    k = tail.rfind(b"PK\x05\x06")  # the last end record, as zipfile finds it
+    if k < 0 or k + 22 > len(tail):
+        raise ValueError("no end record")
+    eocd = base + k
+    _, _, _, _, _, cd_size, _, comment_len = struct.unpack("<4sHHHHIIH", tail[k : k + 22])
+    if eocd + 22 + comment_len > size:
+        raise ValueError("the end record's comment runs past the file")
+    spans = [(eocd, eocd + 22 + comment_len)]
+    cd_end = eocd
+    if eocd >= 76:
+        raw.seek(eocd - 76)
+        block = raw.read(76)
+        if block[:4] == b"PK\x06\x06" and block[56:60] == b"PK\x06\x07":
+            _, rest, _, _, _, _, _, _, cd_size, _ = struct.unpack("<4sQHHIIQQQQ", block[:56])
+            if rest != 44:
+                raise ValueError("a ZIP64 end record with extensible data")
+            spans.append((eocd - 76, eocd))
+            cd_end = eocd - 76
+    if cd_size > cd_end:
+        raise ValueError("the central directory starts before the file")
+    spans.append((cd_end - cd_size, cd_end))
+    extras = []
+    for info in infos:
+        at = info.header_offset
+        raw.seek(at)
+        head = raw.read(30)
+        if len(head) != 30 or head[:4] != b"PK\x03\x04":
+            raise ValueError("bad local header")
+        flags = head[6] | (head[7] << 8)
+        name_len = head[26] | (head[27] << 8)
+        extra_len = head[28] | (head[29] << 8)
+        raw.seek(at + 30 + name_len)
+        extras.append(raw.read(extra_len))
+        end = at + 30 + name_len + extra_len + info.compress_size
+        if flags & 0x08:
+            end += zip_descriptor_len(raw, end, info)
+        spans.append((at, end))
+    spans.sort()
+    gaps = []
+    done = 0
+    for start, end in spans:
+        if start < done or end < start or end > size:
+            raise ValueError("the zip's structure overlaps or leaves the file")
+        if start > done:
+            gaps.append((done, start))
+        done = end
+    if done < size:
+        gaps.append((done, size))
+    texts = []
+    for start, end in gaps:
+        raw.seek(start)
+        texts.append(raw.read(end - start))
+    return extras, texts
 
 
 def archive_entries(path, n, archive_meta):
     """The entries of an archive, read in memory. The metadata of the archive
-    itself (a zip's comment, a tar's global PAX headers, a .tar.gz's gzip
-    header, the bytes after a tar's end) is appended to `archive_meta`,
-    complete once the entries have been read."""
+    itself (a zip's comment and the bytes of the zip that no part of its
+    structure covers, a tar's global PAX headers, the headers of every member
+    of a .tar.gz, the bytes after the last tar member) is appended to
+    `archive_meta`, complete once the entries have been read."""
     low = path.lower()
     try:
         if low.endswith(".zip"):
             with zipfile.ZipFile(path) as z, open(path, "rb") as raw:
                 archive_meta.append(z.comment)
-                for info in z.infolist():
+                infos = z.infolist()
+                extras, gaps = zip_layout(raw, infos)
+                archive_meta.extend(gaps)
+                for info, extra in zip(infos, extras):
                     name = info.filename.rstrip("/")
-                    meta = (info.comment, info.extra, zip_local_extra(raw, info))
+                    meta = (info.comment, info.extra, extra)
                     if info.is_dir():
                         yield Entry(name, "dir", b"", meta)
                     elif stat.S_ISLNK(info.external_attr >> 16):
@@ -336,7 +486,7 @@ def archive_entries(path, n, archive_meta):
             return
         if not low.endswith(".tar.xz"):
             with open(path, "rb") as raw:
-                archive_meta.extend(gzip_header_texts(raw))
+                archive_meta.extend(gzip_header_texts(raw.read()))
         mode = "r:xz" if low.endswith(".tar.xz") else "r:gz"
         with tarfile.open(path, mode) as t:
             for m in t:
@@ -353,9 +503,12 @@ def archive_entries(path, n, archive_meta):
                     yield Entry(name, "other", b"", meta)
             for key, value in t.pax_headers.items():
                 archive_meta.extend((text_bytes(str(key)), text_bytes(str(value))))
-            # After the last member the stream sits just past the first zero
-            # block (the end marker): what follows it, to the end of the
-            # decompressed stream, is metadata too.
+            # What follows the end of the last member, to the end of the
+            # decompressed stream (the end marker and anything after it): read
+            # from `t.offset`, so the block that tarfile took when it looked
+            # for the next header is searched too. A backward seek in a
+            # compressed stream reads it again from the start.
+            t.fileobj.seek(t.offset)
             archive_meta.append(t.fileobj.read())
     except Exception:  # a corrupt or unreadable archive: never a traceback
         raise Usage(f"argument {n}: the archive cannot be read")
@@ -421,45 +574,130 @@ class Value:
             self.wide.append(f.encode("utf-16-le").lower())
 
 
+def text_code_point(cp):
+    """A code point that may be a string character: not a C1 control (U+0080
+    to U+009F) and not a noncharacter (U+FDD0 to U+FDEF, U+xxFFFE, U+xxFFFF)."""
+    return not (0x80 <= cp <= 0x9F or 0xFDD0 <= cp <= 0xFDEF or (cp & 0xFFFE) == 0xFFFE)
+
+
+def utf8_char(data, i):
+    """The length in bytes of the string character that starts at data[i]
+    (UTF-8), or 0 when none does: a printable ASCII byte (0x20 to 0x7E), or a
+    well-formed sequence (what Python's strict decoder accepts: no overlong
+    form, no surrogate, at most U+10FFFF) of a code point that is a string
+    character. A stray continuation byte, a lead byte without its
+    continuations, C0, C1, F5 to FF and 0x7F are none."""
+    b = data[i]
+    if 0x20 <= b <= 0x7E:
+        return 1
+    if not 0xC2 <= b <= 0xF4:
+        return 0
+    size = 2 if b < 0xE0 else 3 if b < 0xF0 else 4
+    try:
+        ch = data[i : i + size].decode("utf-8")
+    except UnicodeDecodeError:
+        return 0
+    return size if len(ch) == 1 and text_code_point(ord(ch)) else 0
+
+
+def utf8_char_before(data, i):
+    """The length of the string character that ends right before data[i]:
+    the first of 1, 2, 3 and 4 bytes back that is a whole character ending
+    exactly there; 0 when none."""
+    for size in (1, 2, 3, 4):
+        if i - size < 0:
+            break
+        if utf8_char(data, i - size) == size:
+            return size
+    return 0
+
+
 def narrow_string(data, start, end):
-    """The match [start, end) of UTF-8 bytes is inside a string: its bytes
-    are string characters, and so are enough of its neighbours to make a run
-    of STRING_MIN."""
-
-    def ch(b):
-        return 0x20 <= b <= 0x7E or b >= 0x80
-
-    if not all(ch(b) for b in data[start:end]):
-        return False
-    run = end - start
+    """The match [start, end) of UTF-8 bytes is inside a string: its own
+    characters are string characters, and so are enough of its neighbours to
+    make a run of STRING_MIN characters (a non-ASCII character is one)."""
+    run = 0
+    k = start
+    while k < end:
+        size = utf8_char(data, k)
+        if size == 0 or k + size > end:
+            return False
+        k += size
+        run += 1
     i = start
-    while run < STRING_MIN and i > 0 and ch(data[i - 1]):
-        i -= 1
+    while run < STRING_MIN:
+        size = utf8_char_before(data, i)
+        if size == 0:
+            break
+        i -= size
         run += 1
     j = end
-    while run < STRING_MIN and j < len(data) and ch(data[j]):
-        j += 1
+    while run < STRING_MIN and j < len(data):
+        size = utf8_char(data, j)
+        if size == 0:
+            break
+        j += size
         run += 1
     return run >= STRING_MIN
 
 
+def unit_at(data, k):
+    return data[k] | (data[k + 1] << 8)
+
+
+def wide_char(data, k):
+    """The number of code units (1 or 2) of the string character that starts
+    at the byte offset k (UTF-16LE), or 0 when none does: a code unit 0x0020
+    to 0x007E, a non-ASCII BMP code point that is not a C1 control, a
+    noncharacter or a surrogate, or a valid surrogate pair. A lone surrogate
+    is none."""
+    if k < 0 or k + 1 >= len(data):
+        return 0
+    u = unit_at(data, k)
+    if 0x20 <= u <= 0x7E:
+        return 1
+    if u < 0xA0:
+        return 0
+    if 0xD800 <= u <= 0xDBFF:
+        return 2 if k + 3 < len(data) and 0xDC00 <= unit_at(data, k + 2) <= 0xDFFF else 0
+    if 0xDC00 <= u <= 0xDFFF:
+        return 0
+    return 1 if text_code_point(u) else 0
+
+
+def wide_char_before(data, i):
+    """The number of code units of the string character that ends right
+    before the byte offset i, or 0."""
+    if i < 2 or i > len(data):
+        return 0
+    if 0xDC00 <= unit_at(data, i - 2) <= 0xDFFF:  # a low surrogate: a pair or nothing
+        return 2 if i >= 4 and wide_char(data, i - 4) == 2 else 0
+    return wide_char(data, i - 2)
+
+
 def wide_string(data, start, end):
     """The same for a match of UTF-16LE code units at [start, end)."""
-
-    def unit(k):
-        u = data[k] | (data[k + 1] << 8)
-        return u >= 0x20 and not 0x7F <= u <= 0x9F
-
-    if not all(unit(k) for k in range(start, end - 1, 2)):
-        return False
-    run = (end - start) // 2
+    run = 0
+    k = start
+    while k < end:
+        units = wide_char(data, k)
+        if units == 0 or k + 2 * units > end:
+            return False
+        k += 2 * units
+        run += 1
     i = start
-    while run < STRING_MIN and i >= 2 and unit(i - 2):
-        i -= 2
+    while run < STRING_MIN:
+        units = wide_char_before(data, i)
+        if units == 0:
+            break
+        i -= 2 * units
         run += 1
     j = end
-    while run < STRING_MIN and j + 1 < len(data) and unit(j):
-        j += 2
+    while run < STRING_MIN:
+        units = wide_char(data, j)
+        if units == 0:
+            break
+        j += 2 * units
         run += 1
     return run >= STRING_MIN
 
