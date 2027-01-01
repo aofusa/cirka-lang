@@ -693,6 +693,10 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - (k) ジョブと各ステップの `if` に `${{` があるなら、前後の空白を除いて、ちょうど 1 つの `${{ … }}` で、中に `${{` も `}}` もない。`${{ }}` のまわりに文字があると、GitHub はそれを式でなく **文字列** と見て、空でない文字列は真になる (例: `… && ${{ needs.plan.outputs.publish == 'true' }}`、`${{ success() }} || true`)。
 - (l) ジョブの鎖: `scan` は `archives` を、`test` は `scan` を `needs` し、どちらも `if` を持たない (R8 が頼る)。
 - (m) `m-key-case`: 構造のキーは小文字。対象は最上位と `on` の下のすべて、ジョブ id と各ジョブの写像、`permissions`・`defaults` (と `defaults.run`)・`concurrency`・`environment`・`strategy`、各ステップの写像。`env`・`with`・`outputs` の中のキーはワークフローが選ぶ名前なので対象外。**この規則は GitHub がキーの大文字小文字をどう扱うかに依らない**: 小文字でないキーは (GitHub が同じに読むかどうかに関わらず) 拒み、`Continue-On-Error` や `Permissions` のような綴りで他の規則をすり抜けさせない。
+- (n) `n-container-services`: どのジョブにも `container` も `services` もない (値は問わない。大文字小文字も問わない)。どちらも、ステップを (または、その隣で) 誰かが選んだイメージで動かす。
+- (o) `o-runs-on`: どのジョブの `runs-on` も、検査の中の一覧にある名前の **素の文字列** だけ。一覧は今は `ubuntu-24.04` だけ (`release.yml` のジョブはすべてそこで動く。別のホステッド runner が要る単位は一覧に足す)。`self-hosted`・`ubuntu-latest` など一覧にない名前、列、写像 (`group:`・`labels:`)、`${{`、空の値、`runs-on` がないジョブはすべて拒む (`[a, b]` の流れ形は YAML の部分集合の外なので、規則の前に `FAIL parse`)。
+- (p) `p-shell`: `shell` は、ないか、ちょうど `bash` のどちらか。ステップの `shell`・ジョブの `defaults.run.shell`・ワークフローの `defaults.run.shell` の 3 か所すべて。GitHub は `shell: bash` を `bash --noprofile --norc -eo pipefail {0}` として動かし、他の値はユーザーが書いたコマンドになる: `bash -c true {0}` はすべてのステップを何もせず成功にし、`bash {0}` は `-e` と `pipefail` を落とす。`sh`・`pwsh`・`python`・`Bash`・この 2 つはすべて拒む。
+- (q) `q-gate-steps`: ジョブ `scan` と `test` のどのステップにも `if` がない (`${{` の有無を問わない)。ステップの `if: false` はそのステップを飛ばし、ジョブは緑のまま通る。この 2 つのジョブ自体の `if` は (l) が拒む。
 
 試験 `tests/dist.rs` (`misc`) は、本物の `release.yml` が通ることと、規則ごとに壊した写し (置き換えが 1 回で当たらなければ試験が落ちる) が落ちることを確かめる。`products`・`archives`・`scan`・`test` が stub で `exit 1` することの試験もある (R8 が外す)。
 
