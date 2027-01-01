@@ -522,8 +522,8 @@ private fn lastDot(s : String, i : Int) -> Int {
 }
 
 -- A name that `getaddrinfo` would not read as a number (RFC 3986 allows
--- `01.2.3.4` and `0x7f.1` as names): it must not end in a label of digits
--- or in one that starts with `0x`, and has only letters, digits and `-._~`.
+-- leading-zero quads and `0x7f.1` as names): it must not end in a label of
+-- digits or in one that starts with `0x`, and has only letters, digits, `-._~`.
 private fn nameOk(n : String) -> Bool {
   if (strLength n == 0) {
     False

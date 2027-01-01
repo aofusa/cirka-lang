@@ -447,7 +447,7 @@ private fn parseWith(s : String, needScheme : Bool) -> Result UrlError Url {
   }
 }
 
--- `userinfo@host:port` (`off` is the index of the text in the whole).
+-- `userinfo` `@` `host` `:` `port` (`off`: the index of the text in the whole).
 private fn parseAuthority(a : String, off : Int) -> Result UrlError Auth {
   let at1 = indexFrom a 0 64;
   let userinfo = if (at1 < 0) { Nothing } else { Just (sub a 0 at1) };
