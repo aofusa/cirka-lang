@@ -4585,7 +4585,7 @@ fn the_checker_keeps_moltenvk_within_its_macos_floor() {
     let (code, out) = check("moltenvk", &dir, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("install name @rpath/libMoltenVK.dylib, minos 12.0\n"),
+        out.contains("install name @rpath/libMoltenVK.dylib, minos 12.0; arm64 signature: SHA-256, 4096-byte pages, 1 page matches\n"),
         "{out}"
     );
     for (arm64, x86_64, why) in [
