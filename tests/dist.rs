@@ -1107,6 +1107,101 @@ fn the_checker_fails_an_if_that_is_a_string_template() {
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
 }
 
+const PRODUCTS: &str = "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n";
+
+/// `products` with an `env` entry `T: <expr>`.
+fn products_env(expr: &str) -> String {
+    mutate(PRODUCTS, &format!("{PRODUCTS}    env:\n      T: {expr}\n"))
+}
+
+#[test]
+fn the_checker_fails_the_github_context_in_any_form_but_github_name() {
+    // Outside `plan` and the write jobs the context may only be
+    // `github.<name>`, with <name> not `token`.
+    for (name, expr) in [
+        ("toJSON(github)", "${{ toJSON(github) }}"),
+        ("TOJSON(GITHUB)", "${{ TOJSON(GITHUB) }}"),
+        (
+            "an index made by format()",
+            "${{ github[format('{0}', 'token')] }}",
+        ),
+        ("github.*", "${{ join(github.*, ',') }}"),
+        ("a bare github", "${{ github }}"),
+        ("github.Token", "${{ GITHUB . Token }}"),
+    ] {
+        assert_fails(name, &products_env(expr), "g-secrets-token");
+    }
+    assert_fails(
+        "toJSON(github) in the if of a step",
+        &mutate(
+            "    steps:\n      - name: Not built yet\n        run: |\n          echo \"::error::products",
+            "    steps:\n      - name: Not built yet\n        if: toJSON(github) != ''\n        run: |\n          echo \"::error::products",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "an index in the if of a job",
+        &mutate(
+            PRODUCTS,
+            "  products:\n    needs: [plan]\n    if: github['event_name'] == 'push'\n    runs-on: ubuntu-24.04\n",
+        ),
+        "g-secrets-token",
+    );
+    // A name that is not the token passes, in any case and with spaces.
+    for expr in ["${{ github.repository }}", "${{ GITHUB . Event_Name }}"] {
+        let o = check_text(&products_env(expr));
+        assert_eq!(o.code, 0, "{expr}\n{}{}", o.stdout, o.stderr);
+    }
+}
+
+#[test]
+fn the_checker_fails_a_structural_key_that_is_not_lower_case() {
+    // The rule does not depend on how GitHub treats the case of keys.
+    assert_fails(
+        "Continue-On-Error on test",
+        &mutate(
+            "  test:\n    needs: [scan]\n",
+            "  test:\n    needs: [scan]\n    Continue-On-Error: true\n",
+        ),
+        "m-key-case",
+    );
+    assert_fails(
+        "Permissions on scan",
+        &mutate(
+            "  scan:\n    needs: [archives]\n",
+            "  scan:\n    needs: [archives]\n    Permissions: write-all\n",
+        ),
+        "m-key-case",
+    );
+    assert_fails(
+        "a capitalised job id",
+        &mutate(
+            "  products:\n    needs: [plan]\n",
+            "  Products:\n    needs: [plan]\n",
+        ),
+        "m-key-case",
+    );
+    assert_fails(
+        "a capitalised key of a step",
+        &mutate(
+            "      - name: Not built yet\n        run: |\n          echo \"::error::products",
+            "      - name: Not built yet\n        Run: |\n          echo \"::error::products",
+        ),
+        "m-key-case",
+    );
+    assert_fails(
+        "a capitalised top-level key",
+        &mutate("concurrency:\n  group:", "Concurrency:\n  group:"),
+        "m-key-case",
+    );
+    // The keys of `env` are names the workflow chooses.
+    let o = check_text(&mutate(
+        PRODUCTS,
+        &format!("{PRODUCTS}    env:\n      My_Name: x\n"),
+    ));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
 #[test]
 fn the_checker_fails_a_broken_chain_of_scan_and_test() {
     // R8 relies on archives -> scan -> test -> publish-release.

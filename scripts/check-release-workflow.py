@@ -33,9 +33,15 @@ if there is any (2 for a usage error):
   f-concurrency       `concurrency.cancel-in-progress` is false, and no other
                       `cancel-in-progress` is true
   g-secrets-token     the word `secrets` nowhere (`secrets.X`, `secrets['X']`,
-                      `toJSON(secrets)`, a key); `github.token` and
-                      `github['token']` only in a job with a write
-                      permission and in `plan`
+                      `toJSON(secrets)`, a key); outside a job with a write
+                      permission and `plan`, the `github` context only as
+                      `github.<name>` with <name> not `token` (any case,
+                      white space around the dot allowed): an index
+                      `github[...]`, `github.*` and a bare `github` (as in
+                      `toJSON(github)`) count as a use of the token. It is
+                      looked for inside every `${...}` and in the whole
+                      value of every `if` (an expression without the `${...}`
+                      too)
   h-if-functions      the `if` of a job with a write permission, of its steps
                       and of the jobs it (transitively) needs has none of
                       `always()`, `failure()`, `cancelled()`
@@ -49,6 +55,15 @@ if there is any (2 for a usage error):
                       string is true
   l-job-chain         `scan` `needs` `archives`, `test` `needs` `scan`, and
                       neither has an `if` (R8 relies on the chain)
+  m-key-case          every key of a structural mapping is lower case: the
+                      top level, everything under `on`, the job ids and each
+                      job's mapping, `permissions`, `defaults` (and
+                      `defaults.run`), `concurrency`, `environment`,
+                      `strategy`, and each step's mapping. The keys of `env`,
+                      `with` and `outputs` are names the workflow chooses and
+                      are exempt. The rule does not depend on how GitHub
+                      treats the case of keys: a key that is not lower case
+                      is refused, so that no other rule can be missed by it
 """
 
 import os
@@ -70,7 +85,8 @@ NEED_PUSH = "github.event_name=='push'"
 NEED_TAG = "startsWith(github.ref,'refs/tags/cirkalang-v')"
 NEED_PUBLISH = "needs.plan.outputs.publish=='true'"
 SECRETS_RE = re.compile(r"\bsecrets\b", re.I)
-TOKEN_RE = re.compile(r"\bgithub\s*(?:\.\s*token\b|\[\s*['\"]token['\"]\s*\])", re.I)
+GITHUB_RE = re.compile(r"\bgithub\b(?:\s*\.\s*([A-Za-z_][A-Za-z0-9_-]*))?", re.I)
+EXPR_RE = re.compile(r"\$\{\{(.*?)(?:\}\}|$)", re.S)
 EXPR_KEYS = ("run", "shell", "working-directory")
 
 
@@ -319,6 +335,36 @@ def strings(node):
         yield node
 
 
+def github_misuse(node):
+    """The expressions below node that use the `github` context other than
+    as `github.<name>` with <name> not `token`: an index, `github.*`, a bare
+    `github`, or `github.token`. The expressions are the text inside every
+    `${{ }}` and the whole value of every `if`."""
+    exprs = []
+
+    def scan(n, key):
+        if isinstance(n, dict):
+            for k, v in n.items():
+                exprs.extend(m.group(1) for m in EXPR_RE.finditer(k))
+                scan(v, k)
+        elif isinstance(n, list):
+            for v in n:
+                scan(v, key)
+        elif isinstance(n, str):
+            exprs.extend(m.group(1) for m in EXPR_RE.finditer(n))
+            if key == "if":
+                exprs.append(n)
+
+    scan(node, None)
+    bad = []
+    for e in exprs:
+        for m in GITHUB_RE.finditer(e):
+            if m.group(1) is None or m.group(1).lower() == "token":
+                bad.append(e.strip())
+                break
+    return bad
+
+
 def as_list(v):
     if v is None:
         return []
@@ -528,11 +574,13 @@ def check(doc, ci_path):
         if k == "secrets":
             fail("g-secrets-token", f"a `secrets` key at {'/'.join(str(x) for x in path)}")
     for key in doc:
-        if key != "jobs" and any(TOKEN_RE.search(s) for s in strings(doc[key])):
-            fail("g-secrets-token", f"github.token outside a job (in `{key}`)")
+        if key != "jobs":
+            for e in github_misuse(doc[key]):
+                fail("g-secrets-token", f"the github context other than github.<name> (or github.token) outside a job, in `{key}`: {e!r}")
     for name, job in jobs.items():
-        if name != "plan" and name not in writers and any(TOKEN_RE.search(s) for s in strings(job)):
-            fail("g-secrets-token", f"job {name} uses github.token but has no write permission and is not plan")
+        if name != "plan" and name not in writers:
+            for e in github_misuse(job):
+                fail("g-secrets-token", f"job {name} uses the github context other than as github.<name> (not token), and has no write permission and is not plan: {e!r}")
 
     # h
     gated = set(writers) | needs_closure(jobs, writers)
@@ -578,6 +626,43 @@ def check(doc, ci_path):
             fail("l-job-chain", f"job {name}: needs {as_list(job.get('needs'))} lacks {dep}")
         if "if" in job:
             fail("l-job-chain", f"job {name} has an `if`: {job['if']!r}")
+
+    # m
+    def lower(where, mapping):
+        if isinstance(mapping, dict):
+            for k in mapping:
+                if k != k.lower():
+                    fail("m-key-case", f"{where}: the key {k!r} is not lower case")
+
+    def lower_all(where, node):
+        lower(where, node)
+        if isinstance(node, dict):
+            for k, v in node.items():
+                lower_all(f"{where}/{k}", v)
+        elif isinstance(node, list):
+            for n, v in enumerate(node):
+                lower_all(f"{where}/{n}", v)
+
+    def structural(where, m):
+        """The keys of a mapping with permissions, defaults, concurrency,
+        environment and strategy below it (env, with, outputs exempt)."""
+        lower(where, m)
+        if not isinstance(m, dict):
+            return
+        for sub in ("permissions", "defaults", "concurrency", "environment", "strategy"):
+            lower(f"{where}/{sub}", m.get(sub))
+        if isinstance(m.get("defaults"), dict):
+            lower(f"{where}/defaults/run", m["defaults"].get("run"))
+
+    structural("top level", doc)
+    lower_all("on", doc.get("on"))
+    for name, job in jobs.items():
+        structural(f"job {name}", job)
+        for n, step in enumerate(as_list(job.get("steps"))):
+            lower(f"job {name}, step {n}", step)
+    raw_jobs = doc.get("jobs")
+    if isinstance(raw_jobs, dict):
+        lower("jobs", raw_jobs)
 
     return fails
 
