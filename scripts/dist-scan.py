@@ -141,6 +141,10 @@ import struct
 import subprocess
 import sys
 
+# The scan loads scripts/check-cross-artifacts.py by path: nothing may leave a
+# __pycache__ in the checkout.
+sys.dont_write_bytecode = True
+
 KINDS = ("linux", "windows", "macos", "light", "full")
 CHECKS = ("1", "2", "3", "4a", "4b", "4c", "4d", "5", "6", "6a", "6b", "links")
 MAC_SYSROOT = "lib/cirka/sysroot/macos"

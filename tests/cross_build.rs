@@ -2667,7 +2667,7 @@ fn check(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
 /// check it makes.
 fn check_with_commit(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
     let r = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
         .arg(root().join("scripts/check-cross-artifacts.py"))
         .arg(os)
         .arg(dir)
@@ -3604,7 +3604,7 @@ fn the_checker_reads_the_minimum_macos_of_the_programs_and_the_runtime() {
     }
     // The checker's own self-test covers the same cases.
     let r = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
         .arg(root().join("scripts/check-cross-artifacts.py"))
         .arg("--self-test")
         .output()
@@ -10432,6 +10432,61 @@ fn the_mingw_checker_counts_the_programs_and_finds_stray_files() {
     assert!(out.contains("names no program"), "{out}");
 }
 
+/// The msvc runtime that the products ship (`build-cross.sh windows-mingw
+/// --runtime`, FEAT-0347 R4): without `rt/` nothing changes; with it, both
+/// `cirka_rt.lib` files must be there, archives of COFF objects for x86-64
+/// (the regular or the big-object header), and differ.
+#[test]
+fn the_mingw_checker_checks_the_msvc_runtime_when_there_is_one() {
+    let d = fresh("mingw-rt");
+    let list = mingw_tree(&d, &["v001_fib", "v002_std_env"], &mingw_good());
+    let list = list.to_str().unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("cirka_rt.lib"), "{out}");
+    let base = d.join("rt/x86_64-pc-windows-msvc");
+    std::fs::create_dir_all(base.join("debug")).unwrap();
+    let release = coff_archive(0x8664);
+    // The debug runtime: another archive (one more member, with the big-object header).
+    let mut debug = coff_archive(0x8664);
+    let mut big = vec![0u8, 0, 0xff, 0xff, 2, 0, 0x64, 0x86];
+    big.resize(40, 0);
+    debug.extend(ar_member("big.o/", &big));
+    std::fs::write(base.join("cirka_rt.lib"), &release).unwrap();
+    std::fs::write(base.join("debug/cirka_rt.lib"), &debug).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("release: archive"), "{out}");
+    assert!(out.contains("debug: archive"), "{out}");
+    // A GNU/ELF archive in place of the debug one.
+    let mut gnu = b"!<arch>\n".to_vec();
+    gnu.extend(ar_member("/", &[0u8; 4]));
+    gnu.extend(ar_member(
+        "rt.o/",
+        b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x01\0>\0",
+    ));
+    std::fs::write(base.join("debug/cirka_rt.lib"), &gnu).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("debug/cirka_rt.lib: debug: 1 members not for x86-64"),
+        "{out}"
+    );
+    // Identical files.
+    std::fs::write(base.join("debug/cirka_rt.lib"), &release).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("debug/cirka_rt.lib: the same bytes as the release runtime"),
+        "{out}"
+    );
+    // A missing file.
+    std::fs::remove_file(base.join("debug/cirka_rt.lib")).unwrap();
+    let (code, out) = check("windows-mingw", &d, &["--list", list]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("missing (the debug msvc runtime)"), "{out}");
+}
+
 /// `windows-mingw` needs `--list`, takes no `--tests` or `--runtime`, and
 /// `--list` is for it alone; the checker's own self-test covers the
 /// classifier (the same names, and an empty import list failing).
@@ -10461,7 +10516,7 @@ fn the_mingw_checker_takes_the_list_and_has_a_self_test() {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
     let r = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
         .arg(root().join("scripts/check-cross-artifacts.py"))
         .arg("--self-test")
         .output()
@@ -12316,28 +12371,75 @@ fn build_cross_builds_the_linux_image_and_copies_the_layout() {
 /// An x86-64 ELF shared object that needs each of `names` (`GLIBC_2.34`, ...),
 /// made by the helper of the scan's tests (tests/dist/make_inputs.py).
 fn elf_needing(dir: &Path, names: &[&str]) -> Vec<u8> {
+    elf_with_sections(dir, names, &[])
+}
+
+/// The same, with an empty section `(name, sh_flags)` after `.shstrtab` for
+/// each of `sections` (`SHF_ALLOC` is 2).
+fn elf_with_sections(dir: &Path, names: &[&str], sections: &[(&str, u32)]) -> Vec<u8> {
     let out = dir.join("elf.bin");
     let mut cmd = Command::new("python3");
     cmd.args(["-I", "-B"])
         .arg(root().join("tests/dist/make_inputs.py"))
         .args(["elf"])
-        .arg(&out)
-        .args(names);
+        .arg(&out);
+    for (name, flags) in sections {
+        cmd.arg("--section").arg(format!("{name}={flags}"));
+    }
+    cmd.args(names);
     let r = cmd.output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     std::fs::read(out).unwrap()
 }
 
-/// A Linux runtime archive of `objects` relocatable ELF files (`e_type`
-/// `ET_REL`, machine `machine`), with the symbol table member `/`.
-fn elf_archive(objects: usize, machine: u16) -> Vec<u8> {
+/// A relocatable x86-64 ELF object (a member of the runtimes) that defines
+/// the global functions `defined` and holds `rodata`.
+fn elf_object(dir: &Path, defined: &[&str], rodata: &str) -> Vec<u8> {
+    let out = dir.join("rel.bin");
+    let r = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(root().join("tests/dist/make_inputs.py"))
+        .args(["rel"])
+        .arg(&out)
+        .args(["--rodata", rodata, "--undefined", "malloc"])
+        .args(defined)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    std::fs::read(out).unwrap()
+}
+
+/// The text that only the debug flavours of the runtime hold
+/// (crates/cirka-runtime/src/debug.rs).
+const DEBUG_RUNTIME_TEXT: &str = "cirka debug runtime: ";
+
+/// A Linux runtime archive of the flavour `flavour` (`""` is the release
+/// one), with two relocatable ELF objects for `machine` and the symbol table
+/// member `/`: the pic flavours define the library API (`cirka_rt_init`,
+/// `cirka_rt_shutdown`), the debug flavours hold the debug runtime's text.
+fn elf_archive(flavour: &str, machine: u16) -> Vec<u8> {
     let tmp = fresh("linux-obj");
-    let mut obj = elf_needing(&tmp, &[]);
-    obj[16..18].copy_from_slice(&1u16.to_le_bytes());
-    obj[18..20].copy_from_slice(&machine.to_le_bytes());
+    let pic = flavour.starts_with("pic");
+    let debug = flavour.ends_with("debug");
+    let mut defined = vec!["cirka_main"];
+    if pic {
+        defined.extend(["cirka_rt_init", "cirka_rt_shutdown"]);
+    }
+    let rodata = format!(
+        "rodata {flavour}{}",
+        if debug { DEBUG_RUNTIME_TEXT } else { "" }
+    );
     let mut lib = b"!<arch>\n".to_vec();
     lib.extend(ar_member("/", &[0u8; 4]));
-    for i in 0..objects {
+    for (i, obj) in [
+        elf_object(&tmp, &defined, &rodata),
+        elf_object(&tmp, &["helper"], ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut obj = obj;
+        obj[18..20].copy_from_slice(&machine.to_le_bytes());
         lib.extend(ar_member(&format!("o{i}.o/"), &obj));
     }
     lib
@@ -12360,7 +12462,7 @@ fn linux_tree(name: &str, names: &[&str], machine: u16, skip: &[&str]) -> Tmp {
             .join("lib/cirka/rt/x86_64-unknown-linux-gnu")
             .join(flavour);
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("libcirka_rt.a"), elf_archive(2, 62)).unwrap();
+        std::fs::write(sub.join("libcirka_rt.a"), elf_archive(flavour, 62)).unwrap();
     }
     d
 }
@@ -12424,7 +12526,7 @@ fn the_linux_checker_reads_the_layout_and_the_glibc_maximum() {
     let d = linux_tree("linux-badrt", &["GLIBC_2.34"], 62, &[]);
     std::fs::write(
         d.join("lib/cirka/rt/x86_64-unknown-linux-gnu/pic/libcirka_rt.a"),
-        elf_archive(1, 183),
+        elf_archive("pic", 183),
     )
     .unwrap();
     std::fs::write(
@@ -12441,10 +12543,21 @@ fn the_linux_checker_reads_the_layout_and_the_glibc_maximum() {
     assert!(out.contains("debug: not an archive"), "{out}");
 }
 
-/// `bin/cirka` with debug information fails the linux check (the shipped
-/// compiler is built with `strip=debuginfo`: the symbol table stays, no
-/// `.debug_*` or `.zdebug_*` section does), and `Dockerfile.linux` still
-/// sets that strip.
+/// A tree with a `bin/cirka` that has the empty sections `sections` (and
+/// needs `names`).
+fn linux_tree_with_exe_sections(name: &str, names: &[&str], sections: &[(&str, u32)]) -> Tmp {
+    let d = linux_tree(name, names, 62, &[]);
+    let exe = elf_with_sections(&d, names, sections);
+    std::fs::write(d.join("bin/cirka"), exe).unwrap();
+    std::fs::remove_file(d.join("elf.bin")).unwrap();
+    d
+}
+
+/// `bin/cirka` with debug information (a `.debug_*` or `.zdebug_*` section
+/// that is not loaded) fails the linux check, and the measured versions are
+/// printed all the same; a loaded `.debug_gdb_scripts` (rustc puts one into
+/// every linux-gnu executable, and `strip=debuginfo` keeps loaded sections)
+/// is fine. `Dockerfile.linux` still sets that strip.
 #[test]
 fn the_linux_checker_refuses_debug_sections_in_cirka() {
     let dockerfile = dockerfile_code(&read("docker/Dockerfile.linux"));
@@ -12452,32 +12565,15 @@ fn the_linux_checker_refuses_debug_sections_in_cirka() {
         dockerfile.contains("CARGO_PROFILE_RELEASE_STRIP=debuginfo"),
         "Dockerfile.linux no longer strips the debug information of cirka"
     );
-    let replace = |data: &[u8], from: &[u8], to: &[u8]| -> Vec<u8> {
-        let at = data
-            .windows(from.len())
-            .position(|w| w == from)
-            .expect("the section name is in the ELF");
-        let mut v = data.to_vec();
-        v[at..at + to.len()].copy_from_slice(to);
-        v
-    };
-    for (name, from, to, shown) in [
-        (
-            "linux-debug",
-            &b"\0.dynstr\0"[..],
-            &b"\0.debug_\0"[..],
-            ".debug_",
-        ),
-        (
-            "linux-zdebug",
-            &b".gnu.version_r\0"[..],
-            &b".zdebug_info\0\0\0"[..],
-            ".zdebug_info",
-        ),
+    for (name, section, shown) in [
+        ("linux-debug", ".debug_info", ".debug_info"),
+        ("linux-zdebug", ".zdebug_info", ".zdebug_info"),
     ] {
-        let d = linux_tree(name, &["GLIBC_2.34"], 62, &[]);
-        let exe = std::fs::read(d.join("bin/cirka")).unwrap();
-        std::fs::write(d.join("bin/cirka"), replace(&exe, from, to)).unwrap();
+        let d = linux_tree_with_exe_sections(
+            name,
+            &["GLIBC_2.34", "GLIBCXX_3.4.30"],
+            &[(section, 0), (".debug_gdb_scripts", 2)],
+        );
         let (code, out) = check("linux", &d, &[]);
         assert_eq!(code, 1, "{name}: {out}");
         assert!(
@@ -12486,12 +12582,107 @@ fn the_linux_checker_refuses_debug_sections_in_cirka() {
             )),
             "{name}: {out}"
         );
+        assert!(
+            out.contains("[measured: GLIBC_2.34, GLIBCXX_3.4.30]"),
+            "{name}: {out}"
+        );
     }
+    // The loaded one is not debug information.
+    let d = linux_tree_with_exe_sections(
+        "linux-gdb-scripts",
+        &["GLIBC_2.34"],
+        &[(".debug_gdb_scripts", 2)],
+    );
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no debug sections"), "{out}");
+    // Every problem is reported: the debug section and the GLIBC above the floor.
+    let d = linux_tree_with_exe_sections("linux-debug-235", &["GLIBC_2.35"], &[(".debug_line", 0)]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("has debug information")
+            && out.contains("needs GLIBC_2.35 (the floor is 2.34)")
+            && out.contains("[measured: GLIBC_2.35]"),
+        "{out}"
+    );
     // Without them the note says so.
     let d = linux_tree("linux-nodebug", &["GLIBC_2.34"], 62, &[]);
     let (code, out) = check("linux", &d, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("no debug sections"), "{out}");
+    // A section header table past the end of the file.
+    let d = linux_tree("linux-badshoff", &["GLIBC_2.34"], 62, &[]);
+    let mut exe = std::fs::read(d.join("bin/cirka")).unwrap();
+    exe[0x28..0x30].copy_from_slice(&1_000_000u64.to_le_bytes());
+    std::fs::write(d.join("bin/cirka"), exe).unwrap();
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("bin/cirka: a section header table that goes past the end of the file"),
+        "{out}"
+    );
+}
+
+/// The four runtimes are told apart: they are pairwise different, the pic
+/// flavours (and only they) define `cirka_rt_init` and `cirka_rt_shutdown`,
+/// the debug flavours (and only they) hold the debug runtime's text.
+#[test]
+fn the_linux_checker_tells_the_four_runtime_flavours_apart() {
+    let base = "lib/cirka/rt/x86_64-unknown-linux-gnu";
+    // One archive under all four names.
+    let d = linux_tree("linux-one-archive", &["GLIBC_2.34"], 62, &[]);
+    let one = std::fs::read(d.join(base).join("libcirka_rt.a")).unwrap();
+    for flavour in ["debug", "pic", "pic-debug"] {
+        std::fs::write(d.join(base).join(flavour).join("libcirka_rt.a"), &one).unwrap();
+    }
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(
+        out.matches("the same bytes as the release runtime").count(),
+        3,
+        "{out}"
+    );
+    assert!(out.contains("pic: does not define cirka_rt_init"), "{out}");
+    assert!(
+        out.contains("debug: lacks the text 'cirka debug runtime: '"),
+        "{out}"
+    );
+    // A flavour with another flavour's code.
+    for (flavour, swapped, want) in [
+        (
+            "pic",
+            "release",
+            "pic: does not define cirka_rt_init (the library flavours do)",
+        ),
+        (
+            "debug",
+            "pic-debug",
+            "debug: defines cirka_rt_init (only the pic flavours do)",
+        ),
+        (
+            "pic-debug",
+            "pic",
+            "pic-debug: lacks the text 'cirka debug runtime: '",
+        ),
+        (
+            "",
+            "debug",
+            "release: holds the text 'cirka debug runtime: '",
+        ),
+    ] {
+        let d = linux_tree("linux-swapped", &["GLIBC_2.34"], 62, &[]);
+        let mut wrong = elf_archive(swapped, 62);
+        // The bytes must not equal another flavour's: name the flavour.
+        wrong.extend(ar_member(
+            "extra.o/",
+            &elf_object(&fresh("linux-extra"), &["extra"], flavour),
+        ));
+        std::fs::write(d.join(base).join(flavour).join("libcirka_rt.a"), wrong).unwrap();
+        let (code, out) = check("linux", &d, &[]);
+        assert_eq!(code, 1, "{flavour}: {out}");
+        assert!(out.contains(want), "{flavour}: {out}");
+    }
 }
 
 /// `linux` takes no `--tests` or `--runtime`, `--readelf` is for it alone,
@@ -12520,6 +12711,15 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         "linux with no readelf",
         "linux runtime of another machine",
         "linux runtime is no archive",
+        "linux GLIBC_2.4 and GLIBCXX_3.4.4 are below the floor (numeric order)",
+        "linux exe with a bad e_shoff",
+        "linux exe with a loaded .debug_gdb_scripts passes",
+        "linux exe with an unloaded .debug_info",
+        "linux exe with an unloaded .zdebug_info",
+        "linux one archive under all four names",
+        "msvc runtime good pair (regular and big-object headers)",
+        "msvc runtime as a GNU/ELF archive",
+        "msvc runtime identical files",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
@@ -12529,7 +12729,7 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
     assert!(script.contains("ds.elf_shape_problem(data)"));
     assert!(!script.contains("Version needs section"));
     let r = Command::new("python3")
-        .arg("-I")
+        .args(["-I", "-B"])
         .arg(root().join("scripts/check-cross-artifacts.py"))
         .arg("--self-test")
         .output()
