@@ -5119,6 +5119,7 @@ fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
         "scripts/dist-archive.py",
         "scripts/dist-archive.sh",
         "scripts/dist-scan-archives.sh",
+        "scripts/dist-local-check.py",
         "dist/llvm-tools.txt",
         "tests/dist.rs",
         "tests/dist/make_inputs.py",
@@ -8626,6 +8627,420 @@ fn scan_archives_reads_the_z3_version_of_the_two_pinned_z3_groups() {
         );
         let with = format!("{head}\nversion = \"{Z3_VERSION}\"\n");
         assert!(pins.contains(&with), "dist/pins.toml: {with}");
+    }
+}
+
+// ---- FEAT-0347 R7b1: scripts/dist-local-check.py, the count-only check of the remote values ----
+//
+// The env file is a fake of the tests (never the real .env): short and long fake
+// values, one with backslashes, an empty one, and keys that the check ignores.
+
+const LOCAL_ENV: &str = r#"# a fake env file of the tests: no real value
+CIRKA_UID=1000
+export CIRKA_REMOTE_MAC_HOST=qzxw
+CIRKA_REMOTE_MAC_WORKDIR="fakeworkdirname"
+CIRKA_REMOTE_WIN_HOST=
+  CIRKA_REMOTE_WIN_WORKDIR='D:\fake\cwork'
+OTHER_REMOTE_HOST=zzkq
+"#;
+
+/// The fake values (and the slash form of the one with backslashes), which no
+/// line of the output or of the errors may hold, in any case.
+const LOCAL_VALUES: [&str; 5] = [
+    "qzxw",
+    "fakeworkdirname",
+    r"D:\fake\cwork",
+    "D:/fake/cwork",
+    "zzkq",
+];
+
+/// The top directory of the fake tree (as the archive's top directory).
+const LOCAL_TOP: &str = "cirka-0.0.9-linux-x86_64";
+
+/// The names of the files and directories of the tests, which no line of the
+/// output or of the errors may hold either.
+const LOCAL_NAMES: [&str; 10] = [
+    LOCAL_TOP,
+    "notes.txt",
+    "ours.exe",
+    "pinned.so",
+    "libexec",
+    "notes-qzxw.txt",
+    "link",
+    "tree",
+    "fake.env",
+    "pinned.sha256",
+];
+
+struct LocalCase {
+    dir: Tmp,
+}
+
+impl LocalCase {
+    fn new(name: &str) -> LocalCase {
+        let dir = fresh(name);
+        std::fs::create_dir_all(dir.join("tree").join(LOCAL_TOP)).unwrap();
+        std::fs::write(dir.join("fake.env"), LOCAL_ENV).unwrap();
+        LocalCase { dir }
+    }
+
+    /// The argument: the directory that the archive was unpacked into.
+    fn tree(&self) -> PathBuf {
+        self.dir.join("tree")
+    }
+
+    fn put(&self, rel: &str, data: &[u8]) {
+        let p = self.tree().join(LOCAL_TOP).join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, data).unwrap();
+    }
+
+    fn symlink(&self, rel: &str, target: &str) {
+        let p = self.tree().join(LOCAL_TOP).join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, p).unwrap();
+    }
+
+    /// The bytes of a minimal ELF (`elf`) or PE (`pe`) of the helper, with
+    /// `tail` at its end.
+    fn binary(&self, kind: &str, tail: &[u8]) -> Vec<u8> {
+        let p = self.dir.join(format!("base-{kind}"));
+        let arg: &str = if kind == "pe" {
+            "KERNEL32.dll"
+        } else {
+            "GLIBC_2.34"
+        };
+        make_input(kind, &p, &[arg]);
+        let mut bytes = std::fs::read(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        bytes.extend_from_slice(tail);
+        bytes
+    }
+
+    /// A --pinned list that holds the hash of `data` at `rel`.
+    fn pinned(&self, rel: &str, data: &[u8]) -> PathBuf {
+        let p = self.dir.join("pinned.sha256");
+        std::fs::write(&p, format!("# pinned\n[linux]\n{}  {rel}\n", sha256(data))).unwrap();
+        p
+    }
+
+    /// The check on the tree, with `extra` before it.
+    fn run(&self, extra: &[&str]) -> Out {
+        let env = self.dir.join("fake.env");
+        let tree = self.tree();
+        let mut args = vec!["--env", env.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        args.push(tree.to_str().unwrap());
+        local_check(&args)
+    }
+}
+
+fn local_check(args: &[&str]) -> Out {
+    let out = python("scripts/dist-local-check.py", &root(), args);
+    assert_local_quiet(&out);
+    out
+}
+
+/// No line of the output or of the errors holds a value, a path or a file name.
+fn assert_local_quiet(out: &Out) {
+    for text in [&out.stdout, &out.stderr] {
+        let low = text.to_lowercase();
+        for v in LOCAL_VALUES {
+            assert!(!low.contains(&v.to_lowercase()), "a value was printed");
+        }
+        for name in LOCAL_NAMES {
+            assert!(!text.contains(name), "a file name was printed: {name}");
+        }
+        assert!(
+            !text.contains('/') && !text.contains('\\'),
+            "a path was printed"
+        );
+        assert!(!text.contains("Traceback"), "a traceback was printed");
+    }
+}
+
+/// The output of a run: the counts of the three searched keys (in the order of
+/// the env file, the empty one between them), the binary-data line, and one
+/// `checked:` line; the exit status follows from the counts.
+fn assert_local_counts(out: &Out, counts: [usize; 3], binary: usize) {
+    let want = format!(
+        "CIRKA_REMOTE_MAC_HOST: {} files\n\
+         CIRKA_REMOTE_MAC_WORKDIR: {} files\n\
+         CIRKA_REMOTE_WIN_HOST: empty, not searched\n\
+         CIRKA_REMOTE_WIN_WORKDIR: {} files\n\
+         binary data outside strings in pinned files and z3: {binary} files\n",
+        counts[0], counts[1], counts[2]
+    );
+    assert!(
+        out.stdout.starts_with(&want),
+        "want:\n{want}got:\n{}{}",
+        out.stdout,
+        out.stderr
+    );
+    let rest = &out.stdout[want.len()..];
+    assert!(
+        rest.starts_with("checked: ") && rest.lines().count() == 1,
+        "{}",
+        out.stdout
+    );
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+    let code = i32::from(counts.iter().any(|n| *n > 0));
+    assert_eq!(out.code, code, "{}", out.stdout);
+}
+
+/// `text` as UTF-16LE between two zero code units.
+fn local_wide(text: &str) -> Vec<u8> {
+    [vec![0u8, 0], utf16le(text), vec![0u8, 0]].concat()
+}
+
+#[test]
+fn local_check_counts_every_match_in_text_files_names_and_link_targets() {
+    // In a text file: on a line with other words, and alone on its line.
+    let c = LocalCase::new("local-text");
+    c.put("share/notes.txt", b"ssh to qzxw now\n");
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-text-alone");
+    c.put("share/notes.txt", b"a\nfakeworkdirname\nb\n");
+    assert_local_counts(&c.run(&[]), [0, 1, 0], 0);
+    // Part of a longer word is not a match; a digit touches too.
+    let c = LocalCase::new("local-word");
+    c.put(
+        "share/notes.txt",
+        b"xqzxwy qzxw2 fakeworkdirnames D:/fake/cworkx\n",
+    );
+    assert_local_counts(&c.run(&[]), [0, 0, 0], 0);
+    // In any case.
+    let c = LocalCase::new("local-case");
+    c.put("share/notes.txt", b"QZXW\n");
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    // In a file name, and in a link's target.
+    let c = LocalCase::new("local-name");
+    c.put("share/notes-qzxw.txt", b"nothing\n");
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-link");
+    c.symlink("lib/link", "../fakeworkdirname/x");
+    assert_local_counts(&c.run(&[]), [0, 1, 0], 0);
+    // The value with backslashes: as given, with slashes, and with each backslash
+    // doubled (an escaped string).
+    for (i, text) in [
+        r"cd D:\fake\cwork\x",
+        "cd D:/fake/cwork/x",
+        r#"p = "D:\\fake\\cwork""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = LocalCase::new(&format!("local-win-{i}"));
+        c.put("share/notes.txt", text.as_bytes());
+        assert_local_counts(&c.run(&[]), [0, 0, 1], 0);
+    }
+    // Keys that are not CIRKA_REMOTE_* are not read: no line, no count.
+    let c = LocalCase::new("local-other");
+    c.put("share/notes.txt", b"zzkq 1000\n");
+    assert_local_counts(&c.run(&[]), [0, 0, 0], 0);
+}
+
+#[test]
+fn local_check_counts_every_match_in_our_binaries() {
+    // Our PE, UTF-16LE: inside a string, and between zero code units.
+    let c = LocalCase::new("local-pe-string");
+    let mut tail = vec![0u8, 0];
+    tail.extend(utf16le("ssh to qzxw now"));
+    c.put("bin/ours.exe", &c.binary("pe", &tail));
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-pe-zeros");
+    c.put("bin/ours.exe", &c.binary("pe", &local_wide("qzxw")));
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    // Our ELF, between zero bytes.
+    let c = LocalCase::new("local-elf-zeros");
+    c.put("bin/ours", &c.binary("elf", b"\0qzxw\0"));
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+}
+
+#[test]
+fn local_check_tolerates_a_match_outside_strings_in_pinned_files_and_z3_only() {
+    // A pinned ELF: inside a string counts; between zero bytes it is binary data.
+    let c = LocalCase::new("local-pinned-string");
+    let elf = c.binary("elf", b"\0ssh to qzxw now\0");
+    c.put("lib/pinned.so", &elf);
+    let list = c.pinned("lib/pinned.so", &elf);
+    assert_local_counts(&c.run(&["--pinned", list.to_str().unwrap()]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-pinned-zeros");
+    let elf = c.binary("elf", b"\0qzxw\0");
+    c.put("lib/pinned.so", &elf);
+    let list = c.pinned("lib/pinned.so", &elf);
+    assert_local_counts(&c.run(&["--pinned", list.to_str().unwrap()]), [0, 0, 0], 1);
+    // Without the list the same file is our binary.
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    // One byte of the header changed: the hash is not pinned, and the path
+    // does not count.
+    let mut changed = elf.clone();
+    changed[9] ^= 1;
+    c.put("lib/pinned.so", &changed);
+    assert_local_counts(&c.run(&["--pinned", list.to_str().unwrap()]), [1, 0, 0], 0);
+    // A value that fills a string by itself counts in a pinned file too.
+    let c = LocalCase::new("local-pinned-long");
+    let elf = c.binary("elf", b"\0fakeworkdirname\0");
+    c.put("lib/pinned.so", &elf);
+    let list = c.pinned("lib/pinned.so", &elf);
+    assert_local_counts(&c.run(&["--pinned", list.to_str().unwrap()]), [0, 1, 0], 0);
+    // libexec/z3 below the top directory: the same as a pinned file.
+    let c = LocalCase::new("local-z3-zeros");
+    c.put("libexec/z3", &c.binary("elf", b"\0qzxw\0"));
+    assert_local_counts(&c.run(&[]), [0, 0, 0], 1);
+    let c = LocalCase::new("local-z3-string");
+    c.put("libexec/z3", &c.binary("elf", b"\0ssh to qzxw now\0"));
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-z3-exe");
+    c.put("libexec/z3.exe", &c.binary("pe", &local_wide("qzxw")));
+    assert_local_counts(&c.run(&[]), [0, 0, 0], 1);
+    // Not at <top>/libexec/z3, or not a binary: not tolerated.
+    let c = LocalCase::new("local-z3-deeper");
+    c.put("lib/libexec/z3", &c.binary("elf", b"\0qzxw\0"));
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+    let c = LocalCase::new("local-z3-text");
+    c.put("libexec/z3", b"\0qzxw\0");
+    assert_local_counts(&c.run(&[]), [1, 0, 0], 0);
+}
+
+/// Writes `<dir>/<top>` as a .tar.xz and as a .zip (links as links), with
+/// Python's tarfile and zipfile.
+const LOCAL_PACK: &str = r#"
+import os, sys, tarfile, zipfile
+src, top, out_tar, out_zip = sys.argv[1:5]
+with tarfile.open(out_tar, "w:xz") as t:
+    t.add(os.path.join(src, top), arcname=top)
+with zipfile.ZipFile(out_zip, "w") as z:
+    for dp, dn, fn in os.walk(os.path.join(src, top)):
+        rel = os.path.relpath(dp, src)
+        z.write(dp, rel)
+        for f in sorted(fn + [d for d in dn if os.path.islink(os.path.join(dp, d))]):
+            p = os.path.join(dp, f)
+            if os.path.islink(p):
+                zi = zipfile.ZipInfo(rel + "/" + f)
+                zi.external_attr = 0o120777 << 16
+                z.writestr(zi, os.readlink(p))
+            else:
+                z.write(p, rel + "/" + f)
+"#;
+
+#[test]
+fn local_check_gives_an_archive_and_its_unpacked_directory_the_same_counts() {
+    let c = LocalCase::new("local-archive");
+    c.put("share/notes.txt", b"qzxw\n");
+    c.put("share/notes-qzxw.txt", b"x\n");
+    c.symlink("lib/link", "../fakeworkdirname");
+    c.put("libexec/z3", &c.binary("elf", b"\0qzxw\0"));
+    c.put(
+        "bin/ours.exe",
+        &c.binary("pe", &local_wide(r"D:\fake\cwork")),
+    );
+    let tar = c.dir.join("a.tar.xz");
+    let zip = c.dir.join("a.zip");
+    let tree = c.tree();
+    let r = py_check(
+        LOCAL_PACK,
+        &[
+            tree.to_str().unwrap(),
+            LOCAL_TOP,
+            tar.to_str().unwrap(),
+            zip.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let env = c.dir.join("fake.env");
+    let dir_out = c.run(&[]);
+    assert_local_counts(&dir_out, [2, 1, 1], 1);
+    for archive in [&tar, &zip] {
+        let out = local_check(&["--env", env.to_str().unwrap(), archive.to_str().unwrap()]);
+        assert_eq!(out.stdout, dir_out.stdout);
+        assert_eq!(out.code, 1);
+    }
+    // Three arguments: three times the counts.
+    let out = local_check(&[
+        "--env",
+        env.to_str().unwrap(),
+        tar.to_str().unwrap(),
+        zip.to_str().unwrap(),
+        tree.to_str().unwrap(),
+    ]);
+    assert_local_counts(&out, [6, 3, 3], 3);
+    assert!(
+        out.stdout.trim_end().ends_with(" in 3 arguments"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn local_check_exits_0_when_clean_and_2_on_a_usage_error() {
+    let c = LocalCase::new("local-exit");
+    c.put("share/notes.txt", b"nothing here\n");
+    c.put("bin/ours", &c.binary("elf", b"\0nothing\0"));
+    let out = c.run(&[]);
+    assert_local_counts(&out, [0, 0, 0], 0);
+    assert!(
+        out.stdout
+            .trim_end()
+            .ends_with("checked: 2 files, 5 entries in 1 arguments"),
+        "{}",
+        out.stdout
+    );
+    let env = c.dir.join("fake.env");
+    let tree = c.tree();
+    let bad_archive = c.dir.join("bad.tar.xz");
+    std::fs::write(&bad_archive, b"not an archive").unwrap();
+    let plain = c.dir.join("notes.txt");
+    std::fs::write(&plain, b"x").unwrap();
+    let missing = c.dir.join("fake-missing.env");
+    let bad_list = c.dir.join("pinned.sha256");
+    std::fs::write(&bad_list, "not a line\n").unwrap();
+    for (args, why) in [
+        (vec![tree.to_str().unwrap()], "no --env file"),
+        (
+            vec!["--env", env.to_str().unwrap()],
+            "no archive or directory to check",
+        ),
+        (
+            vec!["--env", missing.to_str().unwrap(), tree.to_str().unwrap()],
+            "--env: the file cannot be read as UTF-8 text",
+        ),
+        (
+            vec![
+                "--env",
+                env.to_str().unwrap(),
+                bad_archive.to_str().unwrap(),
+            ],
+            "argument 1: the archive cannot be read",
+        ),
+        (
+            vec!["--env", env.to_str().unwrap(), plain.to_str().unwrap()],
+            "argument 1: not an archive (.tar.xz, .tar.gz, .zip) or a directory",
+        ),
+        (
+            vec![
+                "--env",
+                env.to_str().unwrap(),
+                "--pinned",
+                bad_list.to_str().unwrap(),
+                tree.to_str().unwrap(),
+            ],
+            "--pinned list 1, line 1: not a sha256sum line",
+        ),
+        (
+            vec![
+                "--env",
+                env.to_str().unwrap(),
+                "--frob",
+                tree.to_str().unwrap(),
+            ],
+            "argument 3: an unknown option",
+        ),
+    ] {
+        let out = local_check(&args);
+        assert_eq!(out.code, 2, "{why}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{why}: {}", out.stdout);
+        assert_eq!(out.stderr, format!("dist-local-check: {why}\n"));
     }
 }
 
