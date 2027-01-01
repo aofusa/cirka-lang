@@ -64,6 +64,25 @@ if there is any (2 for a usage error):
                       are exempt. The rule does not depend on how GitHub
                       treats the case of keys: a key that is not lower case
                       is refused, so that no other rule can be missed by it
+  n-container-services no job has a `container` or `services` key (any case,
+                      any value): either would run the steps, or run next to
+                      them, in an image of anyone's choosing
+  o-runs-on           every job's `runs-on` is a plain string in RUNNERS (today
+                      `ubuntu-24.04` only; a later unit that needs another
+                      hosted runner adds it there). Refused: any other name
+                      (`self-hosted`, `ubuntu-latest`, ...), a list, a mapping
+                      (`group:`/`labels:`), any `${{`, an empty value, and a
+                      missing `runs-on`
+  p-shell             a `shell` is absent or exactly `bash`, in a step, in a
+                      job's `defaults.run` and in the workflow's
+                      `defaults.run`. GitHub runs `bash` as `bash --noprofile
+                      --norc -eo pipefail {0}`; any other value is a custom
+                      command (`bash -c true {0}` makes every step a no-op
+                      that passes, `bash {0}` drops `-e` and `pipefail`), so
+                      `sh`, `pwsh`, `python`, `Bash` and those two fail
+  q-gate-steps        no step of the jobs `scan` and `test` has an `if`, with
+                      or without `${{`: `if: false` skips the step and the job
+                      still passes (l-job-chain keeps the `if` off the jobs)
 """
 
 import os
@@ -76,6 +95,7 @@ WRITERS_OK = {
     "id-token": {"publish-image"},
     "attestations": {"publish-image"},
 }
+RUNNERS = ("ubuntu-24.04",)
 ACTIONS = ("actions/checkout", "actions/upload-artifact", "actions/download-artifact")
 FLOW_KEYS = ("needs", "tags")
 KEY_RE = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +(.*))?")
@@ -685,6 +705,51 @@ def check(doc, ci_path):
     raw_jobs = doc.get("jobs")
     if isinstance(raw_jobs, dict):
         lower("jobs", raw_jobs)
+
+    # n
+    for name, job in jobs.items():
+        for key in job:
+            if key.lower() in ("container", "services"):
+                fail("n-container-services", f"job {name} has `{key}`: the steps would run in, or next to, an image of anyone's choosing")
+
+    # o
+    for name, job in jobs.items():
+        if "runs-on" not in job:
+            fail("o-runs-on", f"job {name} has no `runs-on`")
+            continue
+        runner = job["runs-on"]
+        if not isinstance(runner, str):
+            fail("o-runs-on", f"job {name}: runs-on is {runner!r}, not a plain string")
+        elif "${{" in runner or runner not in RUNNERS:
+            fail("o-runs-on", f"job {name}: runs-on is {runner!r}, not one of {', '.join(RUNNERS)}")
+
+    # p
+    def shells(where, mapping):
+        if isinstance(mapping, dict):
+            for key, value in mapping.items():
+                if key.lower() == "shell" and value != "bash":
+                    fail("p-shell", f"{where}: shell is {value!r}, not exactly bash")
+
+    def defaults_run(where, mapping):
+        if not isinstance(mapping, dict):
+            return
+        for dkey, dval in mapping.items():
+            if dkey.lower() == "defaults" and isinstance(dval, dict):
+                for rkey, rval in dval.items():
+                    if rkey.lower() == "run":
+                        shells(f"{where} defaults.run", rval)
+
+    defaults_run("the workflow", doc)
+    for name, job in jobs.items():
+        defaults_run(f"job {name}", job)
+        for n, step in enumerate(as_list(job.get("steps"))):
+            shells(f"job {name}, step {n}", step)
+
+    # q
+    for name in ("scan", "test"):
+        for n, step in enumerate(as_list(jobs.get(name, {}).get("steps"))):
+            if isinstance(step, dict) and any(k.lower() == "if" for k in step):
+                fail("q-gate-steps", f"job {name}, step {n} has an `if`: a skipped step would not stop the job")
 
     return fails
 

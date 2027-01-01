@@ -1446,6 +1446,226 @@ fn publish_release_drafts_checks_and_only_then_publishes() {
     }
 }
 
+// ---- the rules n to q of the checker (FEAT-0347, unit R1b) ----
+
+/// The mutated workflow fails with exit 1 and no `FAIL` line but the `rule`
+/// one (at least one of them).
+fn assert_fails_only(name: &str, text: &str, rule: &str) {
+    let o = check_text(text);
+    assert_eq!(
+        o.code, 1,
+        "{name}: expected a failure\n{}{}",
+        o.stdout, o.stderr
+    );
+    let fails: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert!(!fails.is_empty(), "{name}: no FAIL line\n{}", o.stdout);
+    for l in &fails {
+        assert!(
+            l.starts_with(&format!("FAIL {rule}:")),
+            "{name}: expected only `FAIL {rule}`, got\n{}",
+            o.stdout
+        );
+    }
+}
+
+const PLAN_HEAD: &str = "  plan:\n    runs-on: ubuntu-24.04\n";
+const SCAN_HEAD: &str = "  scan:\n    needs: [archives]\n    runs-on: ubuntu-24.04\n";
+const TEST_HEAD: &str = "  test:\n    needs: [scan]\n    runs-on: ubuntu-24.04\n";
+const SCAN_STEP: &str =
+    "      - name: Not built yet\n        run: |\n          echo \"::error::scan:";
+const TEST_STEP: &str =
+    "      - name: Not built yet\n        run: |\n          echo \"::error::test:";
+const TOP_DEFAULTS: &str = "defaults:\n  run:\n    shell: bash\n";
+
+#[test]
+fn the_checker_fails_a_container_or_services_in_a_job() {
+    assert_fails_only(
+        "container: ubuntu:24.04 on scan",
+        &mutate(
+            SCAN_HEAD,
+            &format!("{SCAN_HEAD}    container: ubuntu:24.04\n"),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "services on test",
+        &mutate(
+            TEST_HEAD,
+            &format!("{TEST_HEAD}    services:\n      db:\n        image: postgres:16\n"),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "a container mapping on plan",
+        &mutate(
+            PLAN_HEAD,
+            &format!(
+                "{PLAN_HEAD}    container:\n      image: ubuntu:24.04\n      options: --user root\n"
+            ),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "an empty container on scan",
+        &mutate(SCAN_HEAD, &format!("{SCAN_HEAD}    container:\n")),
+        "n-container-services",
+    );
+}
+
+#[test]
+fn the_checker_fails_a_runner_outside_its_list() {
+    let plan = |runs_on: &str| mutate(PLAN_HEAD, &format!("  plan:\n{runs_on}"));
+    assert_fails_only(
+        "self-hosted",
+        &plan("    runs-on: self-hosted\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "ubuntu-latest",
+        &plan("    runs-on: ubuntu-latest\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a block list",
+        &plan("    runs-on:\n      - self-hosted\n      - linux\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a mapping with group",
+        &plan("    runs-on:\n      group: my-runners\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a mapping with labels",
+        &plan("    runs-on:\n      labels: ubuntu-24.04\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "an expression",
+        &plan("    runs-on: ${{ matrix.os }}\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "an expression around the right name",
+        &plan("    runs-on: ${{ 'ubuntu-24.04' }}\n"),
+        "o-runs-on",
+    );
+    assert_fails_only("an empty runs-on", &plan("    runs-on:\n"), "o-runs-on");
+    assert_fails_only(
+        "a job with no runs-on",
+        &mutate(PLAN_HEAD, "  plan:\n"),
+        "o-runs-on",
+    );
+    // A flow list is outside the YAML subset: the parser refuses it before
+    // the rules run.
+    assert_fails(
+        "a flow list",
+        &plan("    runs-on: [self-hosted, linux]\n"),
+        "parse",
+    );
+}
+
+#[test]
+fn the_checker_fails_a_shell_that_is_not_exactly_bash() {
+    let step = |shell: &str| {
+        mutate(
+            SCAN_STEP,
+            &format!(
+                "      - name: Not built yet\n        shell: {shell}\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    assert_fails_only("bash -c true {0}", &step("bash -c true {0}"), "p-shell");
+    assert_fails_only("bash {0}", &step("bash {0}"), "p-shell");
+    assert_fails_only("Bash", &step("Bash"), "p-shell");
+    assert_fails_only("sh in a step", &step("sh"), "p-shell");
+    assert_fails_only("pwsh in a step", &step("pwsh"), "p-shell");
+    assert_fails_only("python in a step", &step("python"), "p-shell");
+    assert_fails_only(
+        "defaults.run.shell: sh in a job",
+        &mutate(
+            SCAN_HEAD,
+            &format!("{SCAN_HEAD}    defaults:\n      run:\n        shell: sh\n"),
+        ),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: bash -c true {0} in a job",
+        &mutate(
+            TEST_HEAD,
+            &format!("{TEST_HEAD}    defaults:\n      run:\n        shell: bash -c true {{0}}\n"),
+        ),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: pwsh in the workflow",
+        &mutate(TOP_DEFAULTS, "defaults:\n  run:\n    shell: pwsh\n"),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: Bash in the workflow",
+        &mutate(TOP_DEFAULTS, "defaults:\n  run:\n    shell: Bash\n"),
+        "p-shell",
+    );
+    assert_fails_only(
+        "an empty shell in a step",
+        &mutate(
+            SCAN_STEP,
+            "      - name: Not built yet\n        shell:\n        run: |\n          echo \"::error::scan:",
+        ),
+        "p-shell",
+    );
+    // `shell: bash` itself is fine, at each of the three levels.
+    let ok = mutate(
+        SCAN_STEP,
+        "      - name: Not built yet\n        shell: bash\n        run: |\n          echo \"::error::scan:",
+    );
+    let o = check_text(&ok);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_an_if_on_a_step_of_scan_or_test() {
+    let scan = |cond: &str| {
+        mutate(
+            SCAN_STEP,
+            &format!(
+                "      - name: Not built yet\n        if: {cond}\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    let test = |cond: &str| {
+        mutate(
+            TEST_STEP,
+            &format!(
+                "      - name: Not built yet\n        if: {cond}\n        run: |\n          echo \"::error::test:"
+            ),
+        )
+    };
+    assert_fails_only("if: false on scan", &scan("false"), "q-gate-steps");
+    assert_fails_only(
+        "if: ${{ false }} on test",
+        &test("${{ false }}"),
+        "q-gate-steps",
+    );
+    assert_fails_only(
+        "if: github.event_name == 'push' on test",
+        &test("github.event_name == 'push'"),
+        "q-gate-steps",
+    );
+    // `h` does not look at the steps of scan; whatever it says, the `q`
+    // line must be there.
+    assert_fails("if: always() on scan", &scan("always()"), "q-gate-steps");
+    // A step of another job may have an `if` as far as `q` is concerned
+    // (the publishing job's steps are `h`'s and `k`'s).
+    let plan = mutate(
+        "      - id: plan\n        run: |",
+        "      - id: plan\n        if: github.event_name == 'push'\n        run: |",
+    );
+    let o = check_text(&plan);
+    assert!(!o.stdout.contains("q-gate-steps"), "{}", o.stdout);
+}
+
 // ---- scripts/dist-scan.py (FEAT-0347, unit R2, 23-distribution.md §10.5) ----
 //
 // The scan reads a tree and five lists. The tests make dummy trees in a
