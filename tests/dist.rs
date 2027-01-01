@@ -5,6 +5,11 @@
 //! release.yml` and on mutated copies of it. Nothing needs Docker, the network
 //! or a built `cirka`: the tests run the scripts on files they write (and on a
 //! small git repository made in a temporary directory).
+//!
+//! Unit R2 adds `scripts/dist-scan.py` (23-distribution.md §10.5): the tests
+//! make dummy trees and lists in a temporary directory and run the scan on them
+//! (`tests/dist/make_inputs.py` writes the small ELF, PE, `ar` and Open SDK
+//! inputs).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1438,5 +1443,1119 @@ fn publish_release_drafts_checks_and_only_then_publishes() {
     // The job never deletes or overwrites a Release.
     for bad in ["release delete", "--clobber", "git push", "release upload"] {
         assert!(!text.contains(bad), "{bad}");
+    }
+}
+
+// ---- scripts/dist-scan.py (FEAT-0347, unit R2, 23-distribution.md §10.5) ----
+//
+// The scan reads a tree and five lists. The tests make dummy trees in a
+// temporary directory, with dummy "Apple" and "Microsoft" bytes, and run the
+// script on them. The forms the scan looks for are built from pieces here too:
+// a tracked file never holds one whole (our pre-push scan reads the lines we
+// add).
+
+const SDK_DIR: &str = "lib/cirka/sysroot/macos/MacOSX11.3.sdk";
+
+fn home_path() -> String {
+    ["", "home", "runner", "work"].join("/")
+}
+
+fn mac_path() -> String {
+    ["", "Users", "someone", "src"].join("/")
+}
+
+fn win_path() -> String {
+    ["C:", "Users", "someone"].join("\\")
+}
+
+fn ipv4() -> String {
+    ["10", "0", "0", "7"].join(".")
+}
+
+fn ssh_form() -> String {
+    ["deploy", "build-host.example.invalid"].join("@")
+}
+
+fn ssh_form_without_a_dot() -> String {
+    ["ssh -p 22 ", &["deploy", "build-host"].join("@")].concat()
+}
+
+fn scp_form() -> String {
+    [&["deploy", "build-host"].join("@"), ":/srv/x"].concat()
+}
+
+fn ms_copyright() -> String {
+    ["Copyright (C) ", "Micro", "soft Corporation"].concat()
+}
+
+/// The five forms of check 5, by name.
+fn secrets() -> Vec<(&'static str, String)> {
+    vec![
+        ("a GitHub token", format!("{}_{}", "ghp", "a".repeat(36))),
+        (
+            "a fine-grained GitHub token",
+            format!("{}_{}", "github_pat", "B1".repeat(20)),
+        ),
+        (
+            "a cloud access key id",
+            format!("{}{}", "AKIA", "B".repeat(16)),
+        ),
+        (
+            "a Slack token",
+            ["xox", "b-", "1234567890-abcdefghij"].concat(),
+        ),
+        (
+            "a private key header",
+            ["-----", "BEGIN ", "RSA ", "PRIVATE KEY", "-----"].concat(),
+        ),
+    ]
+}
+
+/// Everything that a run on the dummy trees must never print.
+fn never_printed() -> Vec<String> {
+    let mut v = vec![
+        home_path(),
+        "runner".to_string(),
+        mac_path(),
+        win_path(),
+        ipv4(),
+        ssh_form(),
+        ms_copyright(),
+    ];
+    v.extend(secrets().into_iter().map(|(_, s)| s));
+    v
+}
+
+fn sha256(data: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("sha256sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()[..64].to_string()
+}
+
+/// `tests/dist/make_inputs.py <cmd> OUT <rest>`.
+fn make_input(cmd: &str, out: &Path, rest: &[&str]) {
+    let mut args = vec![cmd, out.to_str().unwrap()];
+    args.extend_from_slice(rest);
+    let r = python("tests/dist/make_inputs.py", &root(), &args);
+    assert_eq!(r.code, 0, "make_inputs.py {cmd}: {}", r.stderr);
+}
+
+fn manifest_text(patterns: &[&str]) -> String {
+    let mut text = String::from("# the manifest of the dummy trees\n");
+    for kind in ["linux", "windows", "macos", "light", "full"] {
+        text.push_str(&format!("\n[{kind}]\n"));
+        for p in patterns {
+            text.push_str(p);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// A dummy tree, its lists and the kind, for one run of the scan. `new` is a
+/// correct tree of the kind `linux`.
+struct Case {
+    tree: Tmp,
+    lists: Tmp,
+    kind: &'static str,
+    manifest: String,
+    external: String,
+    open_sdk: String,
+    symlinks: String,
+    licences: String,
+    apple: Option<String>,
+}
+
+impl Case {
+    fn new() -> Case {
+        let c = Case {
+            tree: fresh("scan-tree"),
+            lists: fresh("scan-lists"),
+            kind: "linux",
+            manifest: manifest_text(&["README.txt", "bin/*", "lib/**", "libexec/**", "share/**"]),
+            external: String::new(),
+            open_sdk: String::new(),
+            symlinks: String::new(),
+            licences: "cirka/LICENSE\n".to_string(),
+            apple: None,
+        };
+        c.put("README.txt", b"a dummy tree\n");
+        c.put("lib/cirkalang/core/Prelude.cirka", b"module Prelude\n");
+        c.put(
+            "share/licenses/cirka/LICENSE",
+            b"the licence text of the dummy\n",
+        );
+        c
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.tree.join(rel)
+    }
+
+    fn put(&self, rel: &str, data: &[u8]) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, data).unwrap();
+    }
+
+    fn made(&self, rel: &str, cmd: &str, rest: &[&str]) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        make_input(cmd, &p, rest);
+    }
+
+    /// A minimal ELF64 that needs the given versions (`readelf -V` reads it).
+    fn elf(&self, rel: &str, versions: &[&str]) {
+        self.made(rel, "elf", versions);
+    }
+
+    /// A minimal PE32+ that imports the given DLLs.
+    fn pe(&self, rel: &str, dlls: &[&str]) {
+        self.made(rel, "pe", dlls);
+    }
+
+    /// An `ar` archive (a `.lib` or a `.a`) with the given members.
+    fn ar(&self, rel: &str, members: &[(&str, &[u8])]) {
+        let dir = self.lists.join("members");
+        std::fs::create_dir_all(&dir).unwrap();
+        let specs: Vec<String> = members
+            .iter()
+            .enumerate()
+            .map(|(i, (name, data))| {
+                let file = dir.join(format!("m{i}"));
+                std::fs::write(&file, data).unwrap();
+                format!("{name}={}", file.display())
+            })
+            .collect();
+        let refs: Vec<&str> = specs.iter().map(String::as_str).collect();
+        self.made(rel, "ar", &refs);
+    }
+
+    fn symlink(&self, rel: &str, target: &str) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, p).unwrap();
+    }
+
+    fn run(&self) -> Out {
+        self.run_with(&[], &[])
+    }
+
+    /// `replace` gives other values to options (`--tree`, `--external`, ...);
+    /// `extra` is appended.
+    fn run_with(&self, replace: &[(&str, &str)], extra: &[&str]) -> Out {
+        let write = |name: &str, text: &str| -> String {
+            let p = self.lists.join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_str().unwrap().to_string()
+        };
+        let mut args: Vec<String> = vec![
+            "--tree".into(),
+            self.tree.to_str().unwrap().into(),
+            "--kind".into(),
+            self.kind.into(),
+            "--manifest".into(),
+            write("manifest", &self.manifest),
+            "--external".into(),
+            write("external", &self.external),
+            "--open-sdk".into(),
+            write("open-sdk", &self.open_sdk),
+            "--open-sdk-symlinks".into(),
+            write("open-sdk-symlinks", &self.symlinks),
+            "--licences".into(),
+            write("licences", &self.licences),
+        ];
+        if let Some(a) = &self.apple {
+            args.push("--apple-sdk".into());
+            args.push(write("apple-sdk", a));
+        }
+        for (opt, value) in replace {
+            let at = args.iter().position(|a| a.as_str() == *opt).unwrap();
+            args[at + 1] = value.to_string();
+        }
+        args.extend(extra.iter().map(|s| s.to_string()));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        python("scripts/dist-scan.py", &root(), &refs)
+    }
+}
+
+fn fail_lines(out: &Out) -> Vec<&str> {
+    out.stdout
+        .lines()
+        .filter(|l| l.starts_with("FAIL "))
+        .collect()
+}
+
+fn assert_scan_passes(out: &Out) {
+    assert_eq!(
+        out.code, 0,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    assert!(fail_lines(out).is_empty(), "{}", out.stdout);
+    assert!(
+        out.stdout.trim_end().ends_with(" 0 failures"),
+        "{}",
+        out.stdout
+    );
+}
+
+/// The scan failed, with a line `FAIL <check> <path>: ...`, and printed none
+/// of what the dummy trees hold.
+fn assert_scan_fails(out: &Out, check: &str, path: &str) {
+    assert_eq!(
+        out.code, 1,
+        "stdout:\n{}\nstderr:\n{}",
+        out.stdout, out.stderr
+    );
+    let prefix = format!("FAIL {check} {path}: ");
+    assert!(
+        out.stdout.lines().any(|l| l.starts_with(&prefix)),
+        "no `{prefix}` in:\n{}",
+        out.stdout
+    );
+    assert_never_printed(out);
+}
+
+fn assert_never_printed(out: &Out) {
+    for s in never_printed() {
+        assert!(!out.stdout.contains(&s), "the scan printed a match");
+        assert!(!out.stderr.contains(&s), "the scan printed a match");
+    }
+}
+
+#[test]
+fn readelf_is_in_the_image() {
+    // Check 6b reads the ELF files with readelf (binutils). The CI image has
+    // it; a missing readelf is a failure here and in the scan, never a skip.
+    let r = Command::new("readelf").arg("--version").output();
+    assert!(
+        r.is_ok_and(|o| o.status.success()),
+        "readelf (binutils) is not installed"
+    );
+}
+
+#[test]
+fn scan_passes_a_correct_tree() {
+    let mut c = Case::new();
+    // A program within the floor, a PE with system imports, an import
+    // library of mingw-w64's form (`.o` members: a name like msvcrt must not
+    // fail by name alone), a `.lib` with ordinary objects, and a pinned file.
+    c.elf(
+        "bin/cirka",
+        &[
+            "GLIBC_2.34",
+            "GLIBC_2.2.5",
+            "GLIBCXX_3.4.30",
+            "GLIBCXX_3.4.2",
+        ],
+    );
+    c.pe(
+        "bin/cirka.exe",
+        &["KERNEL32.dll", "api-ms-win-crt-stdio-l1-1-0.dll"],
+    );
+    c.ar(
+        "lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmsvcrt.a",
+        &[
+            ("libmsvcrt_a_s00000.o", b"object"),
+            ("d000001.o", b"object"),
+        ],
+    );
+    c.ar(
+        "lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
+        &[
+            ("cirka_rt.obj", b"object"),
+            ("a long name\\of\\member.obj", b"object"),
+        ],
+    );
+    let pinned = b"pinned bytes\n";
+    c.put("libexec/llvm/bin/tool", pinned);
+    c.external = format!("{}  libexec/llvm/bin/tool\n", sha256(pinned));
+    c.apple = Some(format!("{}  ./some/apple/file.h\n", sha256(b"apple")));
+    let out = c.run();
+    assert_scan_passes(&out);
+    for check in [
+        "1", "2", "3", "4a", "4b", "4c", "4d", "5", "6", "6b", "links",
+    ] {
+        assert!(
+            out.stdout.lines().any(|l| l == format!("ok {check}")),
+            "no `ok {check}`:\n{}",
+            out.stdout
+        );
+    }
+    assert!(out.stdout.contains("skip 6a"), "{}", out.stdout);
+}
+
+/// What each forbidden case of the acceptance list changes in the correct
+/// tree: (name, the check it fails, the path of the failure).
+const FORBIDDEN: &[(&str, &str, &str)] = &[
+    ("env file", "2", ".env"),
+    (
+        "home path in our file",
+        "3",
+        "lib/cirkalang/core/Prelude.cirka",
+    ),
+    ("libcmt.lib", "4a", "lib/libcmt.lib"),
+    ("lib with a CRT object", "4d", "lib/user.lib"),
+    (
+        "apple file not in the list",
+        "4b",
+        "lib/cirka/sysroot/macos/MacOSX11.3.sdk/usr/include/b.h",
+    ),
+    (
+        "open sdk name with another hash",
+        "4b",
+        "lib/cirka/sysroot/macos/MacOSX11.3.sdk/usr/include/a.h",
+    ),
+    (
+        "apple bytes outside the list",
+        "4c",
+        "share/examples/apple.h",
+    ),
+    ("unlisted file", "1", "other/x.txt"),
+    ("missing licence", "6", "share/licenses/cirka/NOTICE"),
+    ("glibc 2.36", "6b", "bin/cirka"),
+    ("vcruntime import", "4d", "bin/cirka.exe"),
+    ("escaping symlink", "links", "lib/bad"),
+    ("absolute symlink", "links", "lib/abs"),
+    (
+        "cross part in a light tree",
+        "6a",
+        "lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a",
+    ),
+];
+
+fn make_forbidden(name: &str, c: &mut Case) {
+    let sdk_a = b"header a\n";
+    match name {
+        "env file" => c.put(".env", b"KEY=1\n"),
+        "home path in our file" => c.put(
+            "lib/cirkalang/core/Prelude.cirka",
+            format!("-- built in {}\n", home_path()).as_bytes(),
+        ),
+        "libcmt.lib" => c.put("lib/libcmt.lib", b"not a real library"),
+        "lib with a CRT object" => c.ar(
+            "lib/user.lib",
+            &[(
+                r"f:\dd\vctools\crt\vcstartup\src\misc\chkstk.obj",
+                b"object",
+            )],
+        ),
+        "apple file not in the list" => {
+            c.open_sdk = format!("{}  ./usr/include/a.h\n", sha256(sdk_a));
+            c.put(&format!("{SDK_DIR}/usr/include/a.h"), sdk_a);
+            c.put(&format!("{SDK_DIR}/usr/include/b.h"), b"header b\n");
+        }
+        "open sdk name with another hash" => {
+            c.open_sdk = format!("{}  ./usr/include/a.h\n", sha256(sdk_a));
+            c.put(
+                &format!("{SDK_DIR}/usr/include/a.h"),
+                b"header a, changed\n",
+            );
+        }
+        "apple bytes outside the list" => {
+            c.apple = Some(format!(
+                "{}  ./usr/include/x.h\n",
+                sha256(b"apple header\n")
+            ));
+            c.put("share/examples/apple.h", b"apple header\n");
+        }
+        "unlisted file" => c.put("other/x.txt", b"x"),
+        "missing licence" => c.licences = "cirka/LICENSE\ncirka/NOTICE\n".to_string(),
+        "glibc 2.36" => c.elf("bin/cirka", &["GLIBC_2.36"]),
+        "vcruntime import" => c.pe("bin/cirka.exe", &["KERNEL32.dll", "VCRUNTIME140.dll"]),
+        "escaping symlink" => c.symlink("lib/bad", "../../outside"),
+        "absolute symlink" => c.symlink("lib/abs", "/etc/hostname"),
+        "cross part in a light tree" => {
+            c.kind = "light";
+            c.put(
+                "lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a",
+                b"archive",
+            );
+        }
+        other => panic!("no case {other}"),
+    }
+}
+
+#[test]
+fn scan_refuses_each_forbidden_case() {
+    for (name, check, path) in FORBIDDEN {
+        let mut c = Case::new();
+        make_forbidden(name, &mut c);
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with(&format!("FAIL {check} {path}: "))),
+            "{name}: no `FAIL {check} {path}` in:\n{}\n{}",
+            out.stdout,
+            out.stderr
+        );
+        assert_eq!(out.code, 1, "{name}");
+        assert_never_printed(&out);
+    }
+}
+
+#[test]
+fn scan_refuses_the_forbidden_names() {
+    // (what to make, the path of the failure)
+    let names: &[(&str, &str)] = &[
+        (".env", ".env"),
+        (".env.sample", ".env.sample"),
+        (".env.local", ".env.local"),
+        (".git/config", ".git"),
+        ("docs/artifacts/x.txt", "docs/artifacts"),
+        ("target/debug/x", "target"),
+        ("_build/x", "_build"),
+        ("key.pem", "key.pem"),
+        ("id_rsa", "id_rsa"),
+        (".netrc", ".netrc"),
+        (".git-credentials", ".git-credentials"),
+        (".npmrc", ".npmrc"),
+        (".pypirc", ".pypirc"),
+        (".ssh/config", ".ssh"),
+        (".aws/credentials", ".aws"),
+        (".docker/config.json", ".docker/config.json"),
+        ("a.key", "a.key"),
+        ("a.p12", "a.p12"),
+        ("a.pfx", "a.pfx"),
+    ];
+    for (make, flagged) in names {
+        let c = Case::new();
+        c.put(make, b"x\n");
+        assert_scan_fails(&c.run(), "2", flagged);
+    }
+}
+
+#[test]
+fn scan_refuses_the_forms_of_check_3_and_check_5_in_our_files() {
+    let forms: [(&str, String); 7] = [
+        ("a home directory path", home_path()),
+        ("a macOS user directory", mac_path()),
+        ("a Windows user directory", win_path()),
+        ("an IPv4 address", ipv4()),
+        ("an ssh user@host", ssh_form()),
+        ("an ssh command", ssh_form_without_a_dot()),
+        ("an scp path", scp_form()),
+    ];
+    for (name, text) in forms {
+        let c = Case::new();
+        c.put("README.txt", format!("note: {text} end\n").as_bytes());
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 3 README.txt: ")),
+            "{name}:\n{}",
+            out.stdout
+        );
+        assert_scan_fails(&out, "3", "README.txt");
+    }
+    for (name, text) in secrets() {
+        let c = Case::new();
+        c.put(
+            "lib/cirkalang/core/Prelude.cirka",
+            format!("-- {text}\n").as_bytes(),
+        );
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 5 lib/cirkalang/core/Prelude.cirka: ")),
+            "{name}:\n{}",
+            out.stdout
+        );
+        assert_scan_fails(&out, "5", "lib/cirkalang/core/Prelude.cirka");
+    }
+    // A binary is read as bytes.
+    let c = Case::new();
+    let mut bytes = vec![0u8, 1, 2, 255];
+    bytes.extend_from_slice(home_path().as_bytes());
+    c.put("bin/tool", &bytes);
+    assert_scan_fails(&c.run(), "3", "bin/tool");
+}
+
+#[test]
+fn scan_does_not_mistake_versions_and_other_text_for_the_forms() {
+    let c = Case::new();
+    let text = [
+        // Not four parts, or a part above 255, or inside a longer run.
+        ["1", "2", "3", "4", "5"].join("."),
+        ["256", "1", "1", "1"].join("."),
+        ["1", "2", "3"].join("."),
+        // A version after an @ is not a host.
+        ["z3", "4.8.16"].join("@"),
+        // The allowed directories.
+        "/app/bin and /work/dir".to_string(),
+    ]
+    .join("\n");
+    c.put("README.txt", text.as_bytes());
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_exempts_licence_texts_and_examples_from_the_ssh_form_only() {
+    let c = Case::new();
+    c.put(
+        "share/licenses/cirka/LICENSE",
+        format!("by {}\n", ssh_form()).as_bytes(),
+    );
+    c.put(
+        "share/examples/hello.txt",
+        format!("mail {}\n", ssh_form()).as_bytes(),
+    );
+    assert_scan_passes(&c.run());
+    // The same file holds a home directory path: that still fails.
+    c.put(
+        "share/licenses/cirka/LICENSE",
+        format!("by {} in {}\n", ssh_form(), home_path()).as_bytes(),
+    );
+    assert_scan_fails(&c.run(), "3", "share/licenses/cirka/LICENSE");
+}
+
+#[test]
+fn scan_refuses_microsoft_code_in_a_lib_an_archive_or_a_pe() {
+    // A `.lib` member that is a Microsoft CRT object, by the path of its name
+    // (a long one, through the `//` name table; a short one, inline).
+    for member in [
+        r"f:\dd\vctools\crt\vcstartup\src\misc\chkstk.obj",
+        r"d:\a\_work\1\s\crts\ucrt\src\stdio\printf.OBJ",
+        "libcmt.obj",
+        "msvcrt.obj",
+    ] {
+        let c = Case::new();
+        c.ar("lib/user.lib", &[("plain.obj", b"o"), (member, b"o")]);
+        assert_scan_fails(&c.run(), "4d", "lib/user.lib");
+    }
+    // The copyright string in a member, as ASCII or UTF-16LE; in a `.a` too.
+    let ascii = ms_copyright().into_bytes();
+    let wide: Vec<u8> = ms_copyright()
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    for (rel, bytes) in [("lib/a.lib", &ascii), ("lib/b.a", &wide)] {
+        let c = Case::new();
+        c.ar(rel, &[("x.o", b"o"), ("y.o", bytes)]);
+        assert_scan_fails(&c.run(), "4d", rel);
+    }
+    // In a PE.
+    let c = Case::new();
+    c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+    let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+    pe.extend_from_slice(&ascii);
+    c.put("bin/cirka.exe", &pe);
+    assert_scan_fails(&c.run(), "4d", "bin/cirka.exe");
+    // The other DLLs of the rule.
+    for dll in ["MSVCP140.dll", "vcruntime140_1.dll", "MSVCRT.DLL"] {
+        let c = Case::new();
+        c.pe("bin/cirka.exe", &["KERNEL32.dll", dll]);
+        assert_scan_fails(&c.run(), "4d", "bin/cirka.exe");
+    }
+    // A name alone is not enough for a file: a `.a` with `.o` members of
+    // mingw-w64's import library passes (scan_passes_a_correct_tree).
+    let c = Case::new();
+    c.ar("lib/libmsvcrt.a", &[("libmsvcrt_a_s00000.o", b"o")]);
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_checks_the_pinned_files_for_microsoft_code_and_elf_floors() {
+    // A pinned file is not string-checked, but 4d and 6b look at it.
+    let c0 = Case::new();
+    c0.ar("lib/pinned.lib", &[(r"f:\x\vctools\y.obj", b"o")]);
+    let bytes = std::fs::read(c0.path("lib/pinned.lib")).unwrap();
+    let mut c = Case::new();
+    c.put("lib/pinned.lib", &bytes);
+    c.external = format!("{}  lib/pinned.lib\n", sha256(&bytes));
+    assert_scan_fails(&c.run(), "4d", "lib/pinned.lib");
+
+    let c1 = Case::new();
+    c1.elf("lib/pinned.so", &["GLIBC_2.36"]);
+    let elf = std::fs::read(c1.path("lib/pinned.so")).unwrap();
+    let mut c = Case::new();
+    c.put("lib/pinned.so", &elf);
+    c.external = format!("{}  lib/pinned.so\n", sha256(&elf));
+    let out = c.run();
+    assert_scan_fails(&out, "6b", "lib/pinned.so");
+    assert!(
+        !out.stdout.lines().any(|l| l.starts_with("FAIL 3 ")),
+        "{}",
+        out.stdout
+    );
+}
+
+/// The versions that an ELF needs, and the version that fails 6b (None: the
+/// ELF is within the floors 2.34 and 3.4.30).
+const FLOORS: &[(&[&str], Option<&str>)] = &[
+    // Within the floor: the largest are 2.34 and 3.4.30.
+    (
+        &["GLIBC_2.2.5", "GLIBC_2.34", "GLIBCXX_3.4", "GLIBCXX_3.4.30"],
+        None,
+    ),
+    // Numeric, not textual: 2.4 is below 2.34.
+    (&["GLIBC_2.4", "GLIBC_2.17", "GLIBC_2.34"], None),
+    (&["GLIBC_2.36"], Some("GLIBC_2.36")),
+    (&["GLIBC_2.35", "GLIBC_2.3"], Some("GLIBC_2.35")),
+    (&["GLIBC_2.100"], Some("GLIBC_2.100")),
+    (&["GLIBC_2.34.1"], Some("GLIBC_2.34.1")),
+    (&["GLIBCXX_3.4.31"], Some("GLIBCXX_3.4.31")),
+    (&["GLIBCXX_3.5"], Some("GLIBCXX_3.5")),
+    (
+        &["GLIBC_2.34", "GLIBCXX_3.4.30", "GLIBCXX_3.4.31"],
+        Some("GLIBCXX_3.4.31"),
+    ),
+];
+
+#[test]
+fn scan_refuses_an_elf_above_the_glibc_and_libstdcxx_floors() {
+    for (versions, fails) in FLOORS {
+        let c = Case::new();
+        c.elf("bin/cirka", versions);
+        let out = c.run();
+        match *fails {
+            None => assert_scan_passes(&out),
+            Some(v) => {
+                assert_scan_fails(&out, "6b", "bin/cirka");
+                assert!(out.stdout.contains(v), "{versions:?}:\n{}", out.stdout);
+            }
+        }
+    }
+    // Only a file that is an ELF by its magic is read: a text file is not.
+    let c = Case::new();
+    c.put("bin/cirka", b"GLIBC_2.36 is only text here\n");
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_passes_the_open_sdk_tree_and_checks_it_against_the_lists() {
+    let mut c = Case::new();
+    c.kind = "macos";
+    let files = root().join("dist/open-sdk.files.sha256");
+    let links = root().join("dist/open-sdk.symlinks");
+    let hashes = c.lists.join("own.sha256");
+    let r = python(
+        "tests/dist/make_inputs.py",
+        &root(),
+        &[
+            "sdk",
+            c.tree.to_str().unwrap(),
+            hashes.to_str().unwrap(),
+            "--files",
+            files.to_str().unwrap(),
+            "--symlinks",
+            links.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    // The test's own hash list, for the dummy contents, and the real list of
+    // symlinks: the real names (.tbd, spaces, MacOSX11.3.sdk) are walked.
+    c.open_sdk = std::fs::read_to_string(&hashes).unwrap();
+    c.symlinks = read("dist/open-sdk.symlinks");
+    assert!(c.open_sdk.lines().count() > 2000);
+    assert!(c.symlinks.lines().count() > 100);
+    assert!(
+        c.open_sdk.contains(" (APSL 2.0, from xnu)"),
+        "names with spaces"
+    );
+    assert_scan_passes(&c.run());
+
+    // An Apple SDK list that has the hash of a listed file does not fail the
+    // tree (the list of the Open SDK is read first), but the same bytes
+    // anywhere else fail 4c.
+    let (hash, listed) = c.open_sdk.lines().next().unwrap().split_once("  ").unwrap();
+    let (hash, listed) = (
+        hash.to_string(),
+        listed.strip_prefix("./").unwrap().to_string(),
+    );
+    c.apple = Some(format!("{hash}  ./x\n"));
+    assert_scan_passes(&c.run());
+    let same = format!("dummy ./{listed}\n");
+    c.put("share/same-bytes.h", same.as_bytes());
+    assert_scan_fails(&c.run(), "4c", "share/same-bytes.h");
+    std::fs::remove_file(c.path("share/same-bytes.h")).unwrap();
+    c.apple = None;
+
+    // Another content under a listed name.
+    let file = format!("{SDK_DIR}/{listed}");
+    c.put(&file, b"changed\n");
+    assert_scan_fails(&c.run(), "4b", &file);
+    c.put(&file, same.as_bytes());
+    assert_scan_passes(&c.run());
+
+    // A file that the list does not have.
+    let extra = format!("{SDK_DIR}/usr/include/not-listed.h");
+    c.put(&extra, b"x\n");
+    assert_scan_fails(&c.run(), "4b", &extra);
+    std::fs::remove_file(c.path(&extra)).unwrap();
+
+    // A file beside the SDK.
+    c.put("lib/cirka/sysroot/macos/README", b"x\n");
+    assert_scan_fails(&c.run(), "4b", "lib/cirka/sysroot/macos/README");
+    std::fs::remove_file(c.path("lib/cirka/sysroot/macos/README")).unwrap();
+
+    // A symlink that the list has, with another target; one it does not have.
+    let (link, _target) = c
+        .symlinks
+        .lines()
+        .next()
+        .unwrap()
+        .split_once(" -> ")
+        .unwrap();
+    let link = format!("{SDK_DIR}/{}", link.strip_prefix("./").unwrap());
+    std::fs::remove_file(c.path(&link)).unwrap();
+    c.symlink(&link, "elsewhere");
+    let out = c.run();
+    assert_scan_fails(&out, "4b", &link);
+    assert_scan_fails(&out, "links", &link);
+    std::fs::remove_file(c.path(&link)).unwrap();
+    c.symlink(&format!("{SDK_DIR}/usr/new-link"), "x");
+    let out = c.run();
+    assert_scan_fails(&out, "4b", &format!("{SDK_DIR}/usr/new-link"));
+}
+
+#[test]
+fn scan_checks_a_pinned_external_file_by_hash_only() {
+    let mut c = Case::new();
+    let body = format!("built in {} with version {}\n", home_path(), ipv4());
+    let spaced = "lib/cirka/x/a name.txt";
+    c.put("lib/cirka/x/pinned.txt", body.as_bytes());
+    c.put(spaced, body.as_bytes());
+    c.external = format!(
+        "{h}  lib/cirka/x/pinned.txt\n{h}  {spaced}\n{o}  lib/cirka/x/absent.txt\n",
+        h = sha256(body.as_bytes()),
+        o = sha256(b"other")
+    );
+    // With the right hash a home directory path of a CI runner and an
+    // IPv4-looking version do not fail; a listed path that is absent does not
+    // either (one list covers several archives).
+    assert_scan_passes(&c.run());
+    // One byte changed: it fails by the hash and only by the hash.
+    let mut changed = body.clone().into_bytes();
+    changed[0] = b'c';
+    c.put("lib/cirka/x/pinned.txt", &changed);
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/cirka/x/pinned.txt");
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", out.stdout);
+    assert!(fails[0].contains("hash differs"), "{}", fails[0]);
+    // Not listed, the same file is string-checked like ours.
+    c.external = String::new();
+    c.put("lib/cirka/x/pinned.txt", body.as_bytes());
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/cirka/x/pinned.txt");
+    assert!(fail_lines(&out).len() >= 2, "{}", out.stdout);
+    // A listed path that is not a regular file fails.
+    let mut c = Case::new();
+    c.symlink("lib/link", "../README.txt");
+    c.external = format!("{}  lib/link\n", sha256(b"x"));
+    assert_scan_fails(&c.run(), "3", "lib/link");
+}
+
+#[test]
+fn scan_reads_the_patterns_of_the_manifest() {
+    let mut c = Case::new();
+    c.manifest = [
+        "# a comment",
+        "",
+        "[linux]",
+        "README.txt",
+        "lib/**",
+        "share/**",
+        "bin/*",
+        "names/a b.txt",
+        "star/*.txt",
+        "",
+        "[light]",
+        "README.txt",
+        "",
+    ]
+    .join("\n");
+    c.put("names/a b.txt", b"x");
+    c.put("star/one.txt", b"x");
+    c.put("bin/tool", b"x");
+    assert_scan_passes(&c.run());
+    // `*` is within one component; a name is the whole line.
+    for bad in [
+        "bin/deep/tool",
+        "star/one.md",
+        "names/a  b.txt",
+        "star/x/y.txt",
+    ] {
+        c.put(bad, b"x");
+        assert_scan_fails(&c.run(), "1", bad);
+        std::fs::remove_file(c.path(bad)).unwrap();
+    }
+    // Only the section of the kind applies.
+    c.kind = "light";
+    let out = c.run();
+    assert_scan_fails(&out, "1", "lib/cirkalang/core/Prelude.cirka");
+    assert_scan_fails(&out, "1", "bin/tool");
+    assert!(
+        !out.stdout
+            .lines()
+            .any(|l| l.starts_with("FAIL 1 README.txt")),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn scan_keeps_the_cross_parts_out_of_the_light_kind_only() {
+    let parts = [
+        "lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a",
+        "lib/cirka/sysroot/macos/MacOSX11.3.sdk/usr/include/a.h",
+        "lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
+        "lib/cirka/rt/aarch64-apple-darwin/libcirka_rt.a",
+        "libexec/llvm/bin/ld64.lld",
+        "libexec/llvm/bin/lld-link",
+        "libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+        "share/licenses/mingw-w64/COPYING",
+    ];
+    for part in parts {
+        let mut c = Case::new();
+        c.kind = "light";
+        c.put(part, b"x");
+        assert_scan_fails(&c.run(), "6a", part);
+        // The kinds that ship the cross parts do not fail check 6a.
+        c.kind = "full";
+        let out = c.run();
+        assert!(
+            !out.stdout.lines().any(|l| l.starts_with("FAIL 6a ")),
+            "{part}:\n{}",
+            out.stdout
+        );
+        assert!(out.stdout.contains("skip 6a"), "{}", out.stdout);
+    }
+    // A light tree: the Linux runtime and ld.lld.
+    let mut c = Case::new();
+    c.kind = "light";
+    c.put("lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a", b"x");
+    c.put("libexec/llvm/bin/ld.lld", b"x");
+    let out = c.run();
+    assert_scan_passes(&out);
+    assert!(out.stdout.lines().any(|l| l == "ok 6a"), "{}", out.stdout);
+}
+
+#[test]
+fn scan_refuses_symlinks_that_leave_the_tree_and_the_special_files() {
+    // A relative link inside the tree is fine, and its text is checked.
+    let c = Case::new();
+    c.symlink("lib/ok", "../share/licenses");
+    c.symlink("lib/deep/ok", "../cirkalang/core/Prelude.cirka");
+    c.symlink("lib/dot", "./cirkalang");
+    assert_scan_passes(&c.run());
+    for (rel, target) in [
+        ("lib/up", "../../x"),
+        ("lib/deep/up", "../../../x"),
+        ("lib/abs", "/usr/lib"),
+        ("lib/dotdot", "a/../../../b"),
+    ] {
+        let c = Case::new();
+        c.symlink(rel, target);
+        assert_scan_fails(&c.run(), "links", rel);
+    }
+    // The text of a target goes through check 3 (it is not printed).
+    let c = Case::new();
+    c.symlink("lib/text", &format!("x/{}", home_path()));
+    assert_scan_fails(&c.run(), "3", "lib/text");
+    // Check 1 applies to a symlink as to a file.
+    let c = Case::new();
+    c.symlink("other-link", "README.txt");
+    assert_scan_fails(&c.run(), "1", "other-link");
+    // A FIFO.
+    let c = Case::new();
+    std::fs::create_dir_all(c.path("lib")).unwrap();
+    let fifo = c.path("lib/pipe");
+    let status = Command::new("mkfifo").arg(fifo).status().unwrap();
+    assert!(status.success());
+    assert_scan_fails(&c.run(), "links", "lib/pipe");
+}
+
+#[test]
+fn scan_prints_a_path_without_letting_it_forge_a_line() {
+    let c = Case::new();
+    let name = "other/a\nFAIL 9 forged";
+    std::fs::create_dir_all(c.path("other")).unwrap();
+    std::fs::write(c.tree.join(name), b"x").unwrap();
+    let out = c.run();
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(
+        !out.stdout.lines().any(|l| l.starts_with("FAIL 9")),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout.contains("other/a\\u000aFAIL 9 forged"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.is_ascii());
+}
+
+#[test]
+fn scan_limits_the_failure_lines_of_a_check() {
+    let c = Case::new();
+    for i in 0..130 {
+        c.put(&format!("other/f{i:03}"), b"x");
+    }
+    let out = c.run();
+    assert_eq!(out.code, 1);
+    let ones: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter(|l| l.starts_with("FAIL 1 "))
+        .collect();
+    assert_eq!(ones.len(), 101, "{}", out.stdout);
+    assert_eq!(ones[100], "FAIL 1 -: 30 more not listed");
+    assert!(
+        out.stdout.trim_end().ends_with(" 130 failures"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn scan_exits_2_for_usage_and_input_errors() {
+    let c = Case::new();
+    let tmp = c.lists.join("a-file");
+    std::fs::write(&tmp, "x").unwrap();
+    let tmp = tmp.to_str().unwrap().to_string();
+    let missing = c.lists.join("missing").to_str().unwrap().to_string();
+    let runs: [(&str, Out); 5] = [
+        (
+            "a missing list",
+            c.run_with(&[("--external", missing.as_str())], &[]),
+        ),
+        (
+            "a missing manifest",
+            c.run_with(&[("--manifest", missing.as_str())], &[]),
+        ),
+        (
+            "a tree that is a file",
+            c.run_with(&[("--tree", tmp.as_str())], &[]),
+        ),
+        (
+            "a tree that is missing",
+            c.run_with(&[("--tree", missing.as_str())], &[]),
+        ),
+        (
+            "a kind that is unknown",
+            c.run_with(&[("--kind", "bogus")], &[]),
+        ),
+    ];
+    for (name, out) in &runs {
+        assert_eq!(out.code, 2, "{name}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{name}: {}", out.stdout);
+    }
+    // Malformed lists.
+    let mut bad = Vec::new();
+    let mut c = Case::new();
+    c.external = "not a hash\n".to_string();
+    bad.push(("an external list that is not sha256sum's", c));
+    let mut c = Case::new();
+    c.open_sdk = format!("{}  usr/x.h\n", sha256(b"x"));
+    bad.push(("an Open SDK list without ./", c));
+    let mut c = Case::new();
+    c.symlinks = "./a-link without an arrow\n".to_string();
+    bad.push(("a symlink list without an arrow", c));
+    let mut c = Case::new();
+    c.licences = "# nothing\n".to_string();
+    bad.push(("an empty licence list", c));
+    let mut c = Case::new();
+    c.licences = "../outside\n".to_string();
+    bad.push(("a licence path that leaves share/licenses", c));
+    let mut c = Case::new();
+    c.manifest = "[windows]\nbin/*\n".to_string();
+    bad.push(("a manifest without the section of the kind", c));
+    let mut c = Case::new();
+    c.manifest = "[linux]\na/**/b\n".to_string();
+    bad.push(("a manifest with ** in the middle", c));
+    let mut c = Case::new();
+    c.manifest = "[nothing]\nbin/*\n".to_string();
+    bad.push(("a manifest with an unknown section", c));
+    let mut c = Case::new();
+    c.manifest = "bin/*\n[linux]\n".to_string();
+    bad.push(("a pattern before the first section", c));
+    let mut c = Case::new();
+    c.apple = Some("nonsense\n".to_string());
+    bad.push(("an Apple list that is not sha256sum's", c));
+    for (name, c) in &bad {
+        let out = c.run();
+        assert_eq!(out.code, 2, "{name}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.starts_with("dist-scan: "),
+            "{name}: {}",
+            out.stderr
+        );
+        assert!(out.stdout.is_empty(), "{name}: {}", out.stdout);
+    }
+}
+
+#[test]
+fn scan_without_readelf_is_an_error_only_when_an_elf_is_there() {
+    let c = Case::new();
+    assert_scan_passes(&c.run_with(&[], &["--readelf", "/nonexistent/readelf"]));
+    c.elf("bin/cirka", &["GLIBC_2.34"]);
+    let out = c.run_with(&[], &["--readelf", "/nonexistent/readelf"]);
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.is_empty(), "{}", out.stdout);
+    assert!(out.stderr.contains("readelf"), "{}", out.stderr);
+    // The readelf of the PATH gives the answer: pass.
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn the_cross_artifact_checker_still_passes_its_self_test() {
+    // scripts/dist-scan.py loads scripts/check-cross-artifacts.py by path for
+    // its PE and archive parsing, so the checker must stay importable.
+    let out = python(
+        "scripts/check-cross-artifacts.py",
+        &root(),
+        &["--self-test"],
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+}
+
+#[test]
+fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
+    // Our pre-push scan rejects an added line that holds a home directory
+    // path, a macOS or Windows user directory or four dot-separated numbers;
+    // the scan and its tests build them from pieces.
+    let home = ["", "home", ""].join("/");
+    let mac = ["", "Users", ""].join("/");
+    let win = [":", "Users", ""].join("\\");
+    for rel in [
+        "scripts/dist-scan.py",
+        "tests/dist.rs",
+        "tests/dist/make_inputs.py",
+    ] {
+        let text = read(rel);
+        for (at, _) in text.match_indices(&home) {
+            let next = text[at + home.len()..].chars().next();
+            assert!(
+                !next.is_some_and(|c| c.is_ascii_alphabetic()),
+                "{rel} holds a home directory path"
+            );
+        }
+        assert!(!text.contains(&mac), "{rel} holds a macOS user directory");
+        assert!(!text.contains(&win), "{rel} holds a Windows user directory");
+        for line in text.lines() {
+            let runs = line.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+            for run in runs {
+                let parts: Vec<&str> = run.split('.').collect();
+                assert!(
+                    !parts.windows(4).any(|w| w.iter().all(|p| !p.is_empty())),
+                    "{rel} holds four dot-separated numbers: {line}"
+                );
+            }
+        }
     }
 }
