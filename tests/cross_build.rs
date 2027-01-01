@@ -17203,7 +17203,7 @@ public:
     let entries: Vec<&str> = note.lines().filter(|l| l.starts_with("  ")).collect();
     assert_eq!(entries.len(), 4, "{note}");
     assert!(note.contains(&format!("exactly {} replacements", entries.len())));
-    let mut names: Vec<String> = std::fs::read_dir(&tmp)
+    let mut names: Vec<String> = std::fs::read_dir(&*tmp)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
