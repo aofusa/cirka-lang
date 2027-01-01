@@ -1095,6 +1095,7 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
+          # The restore step's key: change the two together.
           key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

@@ -62,7 +62,8 @@ What it does, in this order:
      zip's as libexec/z3 (0755) and share/licenses/z3/LICENSE.txt. The macOS
      archive takes one universal libexec/z3 that --lipo (default
      llvm-lipo-23 when it is on PATH, else llvm-lipo; the first line of its
-     --version that holds "version", or its first line, is printed) makes with -create from the two macOS zips
+     --version that holds "version", or its first line, is printed) makes
+     with -create from the two macOS zips
      (`make_universal_z3`): before the lipo runs, the x86_64 zip's bin/z3 is
      one thin x86_64 Mach-O file, and the arm64 zip's is one thin arm64 file
      with a code signature that matches it (scripts/check-cross-artifacts.py's
