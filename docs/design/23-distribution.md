@@ -678,7 +678,11 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 
 **今のところ本物なのは `plan` と `publish-release` だけである。`products`・`archives`・`scan`・`test` は、作るまで失敗で閉じる stub** (1 ステップが `::error::` を出して `exit 1`。R4・R5・R2 と R7・R8 が本物にする)。どのジョブも、することをしないまま成功にはならない。`image-build` と `publish-image` は FEAT-0348 の単位で、`release.yml` には `archives` と `scan` のあいだ・`publish-release` の隣に、同じ歯止めで足す。
 
-**静的な検査 (`scripts/check-release-workflow.py`、ADR-428。CI の別の段ではなく `tests/dist.rs` が動かす):** 厳しい YAML の部分集合 (ブロックの写像と列・素の値か引用した値・`|` のブロック・`needs` と `tags` の `[a, b]`) だけを読み、アンカー・エイリアス・タグ・他の流れ形・`>` のブロック・タブ・重複したキーなど、知らない構文は **失敗にして飛ばさない**。規則:
+**静的な検査 (`scripts/check-release-workflow.py`、ADR-428。CI の別の段ではなく `tests/dist.rs` が動かす):** 厳しい YAML の部分集合 (ブロックの写像と列・素の値か引用した値・`|` のブロック・`needs` と `tags` の `[a, b]`) だけを読み、アンカー・エイリアス・タグ・他の流れ形・`>` のブロック・タブ・重複したキーなど、知らない構文は **失敗にして飛ばさない**。
+
+**文字:** ファイルはバイト列として読み、UTF-8 として厳密に復号する (UTF-8 でないバイトは `FAIL parse`)。改行は変換しないので、CR は見える (CRLF のファイルは `FAIL parse`)。Unicode の一般カテゴリが `Z` か `C` で始まる文字は、空白 (U+0020) と `\n` 以外すべて、行番号つきの `FAIL parse` で拒む。コメントの中も含む。U+2028・U+2029・U+0085 はこの部分集合の読み手には普通の文字だが、YAML の読み手と GitHub はそこで行を分けるので、キーをコメントや素の値や `|` のブロックの中に隠せてしまう。NBSP などの Unicode の空白は Python の `strip()` が落とすが YAML は落とさない。タブ・CR・他の制御文字・BOM・幅のない文字・双方向制御文字も同じ。本物の `release.yml` (コメントに `§` だけ) は通る。
+
+規則:
 
 - (a) 全体の権限がちょうど `contents: read`。
 - (b) `contents: write` は `publish-release` の 1 ジョブだけ。`packages`・`id-token`・`attestations` の write は `publish-image` (FEAT-0348) だけ。`write-all` と他の write はなし。
@@ -695,8 +699,11 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - (m) `m-key-case`: 構造のキーは小文字。対象は最上位と `on` の下のすべて、ジョブ id と各ジョブの写像、`permissions`・`defaults` (と `defaults.run`)・`concurrency`・`environment`・`strategy`、各ステップの写像。`env`・`with`・`outputs` の中のキーはワークフローが選ぶ名前なので対象外。**この規則は GitHub がキーの大文字小文字をどう扱うかに依らない**: 小文字でないキーは (GitHub が同じに読むかどうかに関わらず) 拒み、`Continue-On-Error` や `Permissions` のような綴りで他の規則をすり抜けさせない。
 - (n) `n-container-services`: どのジョブにも `container` も `services` もない (値は問わない。大文字小文字も問わない)。どちらも、ステップを (または、その隣で) 誰かが選んだイメージで動かす。
 - (o) `o-runs-on`: どのジョブの `runs-on` も、検査の中の一覧にある名前の **素の文字列** だけ。一覧は今は `ubuntu-24.04` だけ (`release.yml` のジョブはすべてそこで動く。別のホステッド runner が要る単位は一覧に足す)。`self-hosted`・`ubuntu-latest` など一覧にない名前、列、写像 (`group:`・`labels:`)、`${{`、空の値、`runs-on` がないジョブはすべて拒む (`[a, b]` の流れ形は YAML の部分集合の外なので、規則の前に `FAIL parse`)。
-- (p) `p-shell`: `shell` は、ないか、ちょうど `bash` のどちらか。ステップの `shell`・ジョブの `defaults.run.shell`・ワークフローの `defaults.run.shell` の 3 か所すべて。GitHub は `shell: bash` を `bash --noprofile --norc -eo pipefail {0}` として動かし、他の値はユーザーが書いたコマンドになる: `bash -c true {0}` はすべてのステップを何もせず成功にし、`bash {0}` は `-e` と `pipefail` を落とす。`sh`・`pwsh`・`python`・`Bash`・この 2 つはすべて拒む。
-- (q) `q-gate-steps`: ジョブ `scan` と `test` のどのステップにも `if` がない (`${{` の有無を問わない)。ステップの `if: false` はそのステップを飛ばし、ジョブは緑のまま通る。この 2 つのジョブ自体の `if` は (l) が拒む。
+- (p) `p-shell`: ステップの `shell` とジョブの `defaults.run.shell` は、ないか、ちょうど `bash` のどちらか。**ワークフローの `defaults.run.shell` は必須で、ちょうど `bash`** (ないと GitHub は `bash -e {0}` で動かし、`pipefail` がない)。GitHub は `shell: bash` を `bash --noprofile --norc -eo pipefail {0}` として動かし、他の値はユーザーが書いたコマンドになる: `bash -c true {0}` はすべてのステップを何もせず成功にし、`bash {0}` は `-e` と `pipefail` を落とす。`sh`・`pwsh`・`python`・`Bash`・この 2 つはすべて拒む。
+- (q) `q-step-if`: **どのジョブの** どのステップにも `if` がない (`${{` の有無を問わない)。ステップの `if: false` はそのステップ (`publish-release` の和の確認や `scan` の stub) を飛ばし、ジョブは緑のまま通る。(h)・(k) はこれを拒まない。ステップの `if` が要る単位は、この規則を変える。`scan`・`test` 自体の `if` は (l) が拒む。
+- (r) `r-env-names`: `env` の写像 (ワークフロー・ジョブ・ステップ) のキーはどれも、検査の中の固定の一覧にある名前で、比較は完全一致。今の一覧は `GH_TOKEN`・`GH_REPO`・`TAG`・`VERSION`・`LATEST` (本物の `release.yml` が使う名前。名前が要る単位は一覧に足す)。bash は `BASH_ENV` (コマンド置換も) と `SHELLOPTS` (`noexec`) をスクリプトの前に読むので、どの階層の `env` の 1 項目も、すべての `shell: bash` のステップを何も実行せずに `exit 0` させられる。`PATH` なども同じ。`env` が写像でない (`${{ fromJSON(…) }}` など) ものも拒む。
+- (s) `s-env-files`: どの `run` の文にも `GITHUB_ENV` と `GITHUB_PATH` がない (大文字小文字を問わない)。そこへ書くステップは後のステップの環境や `PATH` を変える。
+- (t) `t-with-keys`: ステップの `with` のキーは、そのアクションの一覧にあるものだけ (完全一致): `actions/checkout` は `fetch-depth`・`persist-credentials`、`actions/download-artifact` は `name`・`path`、`actions/upload-artifact` は `name`・`path`・`if-no-files-found`。`repository`・`ref`・`token`・`ssh-key`・checkout の `path`・`run-id`・`github-token`・`pattern` などは、単位が足すまで拒む。`release.yml` は自分で作った成果物だけを使う (決定 D6) ので、別の run からのダウンロードは通してはならない。
 
 試験 `tests/dist.rs` (`misc`) は、本物の `release.yml` が通ることと、規則ごとに壊した写し (置き換えが 1 回で当たらなければ試験が落ちる) が落ちることを確かめる。`products`・`archives`・`scan`・`test` が stub で `exit 1` することの試験もある (R8 が外す)。
 
