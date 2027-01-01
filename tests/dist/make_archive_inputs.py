@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Inputs of the tests of scripts/dist-archive.sh (FEAT-0347, unit R5a), and a
-reader of its outputs. Standard library only; run as `python3 -I -B`. Nothing
+"""Inputs of the tests of scripts/dist-archive.sh (FEAT-0347, units R5a and
+R5b1), and a reader of its outputs. Standard library only; run as `python3 -I -B`. Nothing
 here is real: every file holds its own path, and the three "llvm-mingw
 releases" hold the files that dist/llvm-tools.txt names with dummy content
 (llvm-ar and llvm-nm of the Linux one are small Python scripts that read a text
@@ -12,11 +12,17 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
                                 names of lib_roots()
     sums DIR                    (re)writes DIR/SHA256SUMS
     llvm-mingw OUT LIST REMOVED [KIND]
-                                OUT/cache/<the three archives> and
-                                OUT/pins.toml with their sizes and hashes;
+                                OUT/cache/<the three archives>, the three z3
+                                zips and the Open SDK (see write_z3_and_sdk),
+                                OUT/pins.toml with their sizes and hashes,
+                                OUT/open-sdk.files.sha256 and
+                                OUT/open-sdk.symlinks (the lists of the good
+                                Open SDK) and the fake lipos OUT/lipo,
+                                OUT/lipo-bad-slice and OUT/lipo-bad-archs;
                                 LIST is dist/llvm-tools.txt, REMOVED is
                                 dist/mingw-w64-removed-members.txt; KIND adds
-                                one unsafe member (see BAD_TAR and BAD_ZIP)
+                                one unsafe member (see BAD_TAR and BAD_ZIP) or
+                                changes one input (Z3_KINDS, SDK_KINDS)
     list ARCHIVE                one line per member: TYPE MODE UID GID MTIME
                                 NAME TARGET-OR-SHA256 (TYPE d, f or l)
     cat ARCHIVE MEMBER          the content of one member
@@ -147,6 +153,118 @@ CORRUPT_ZIP = ["zip-corrupt", "zip-lzma-link", "zip-method", "zip-encrypted", "z
 CORRUPT_MEMBER = "bin/ld.lld.exe"
 # The Windows zip holds the same builtins as the Linux release.
 OTHER = ["same-builtins"]
+
+# The z3 zips of [z3-4.8.16] (the names of the real pins; the content is
+# fake): the key of the pin, the top directory (the zip is TOP.zip), the
+# content of bin/z3. A macOS bin/z3 starts with the line `fake-macho ARCH`,
+# which the fake lipo reads as the real one reads the Mach-O header.
+Z3_ZIPS = {
+    "linux-x86_64": ("z3-4.8.16-x64-glibc-2.31", b"fake-elf\nz3 4.8.16 for linux-x86_64\n"),
+    "macos-x86_64": ("z3-4.8.16-x64-osx-10.16", b"fake-macho x86_64\nz3 4.8.16 for macos-x86_64\n"),
+    "macos-arm64": ("z3-4.8.16-arm64-osx-10.16", b"fake-macho arm64\nz3 4.8.16 for macos-arm64\n"),
+}
+Z3_LICENCE_TEXT = b"z3: MIT License (fake)\n"
+# Changes to the z3 zips:
+#   z3-no-bin: the Linux zip has no bin/z3;
+#   z3-two-bin: the Linux zip has bin/z3 twice;
+#   z3-bin-link: the Linux zip's bin/z3 is a symbolic link;
+#   z3-no-licence: the macOS x86_64 zip has no LICENSE.txt;
+#   z3-licence-differs: the macOS arm64 zip's LICENSE.txt is another text.
+Z3_KINDS = ["z3-no-bin", "z3-two-bin", "z3-bin-link", "z3-no-licence", "z3-licence-differs"]
+
+# The fake Open SDK: its top directory, files, links (one to a directory,
+# one through it) and an empty directory (the real one has two).
+SDK_FILE = "MacOSX11.3-open-sdk-c5f472a.tar.xz"
+SDK_TOP = "MacOSX11.3.sdk"
+SDK_FRAMEWORK = "System/Library/Frameworks/Foo.framework"
+SDK_FILES = {
+    "SDKSettings.json": b'{"Version": "11.3"}\n',
+    "usr/lib/libSystem.B.tbd": b"--- fake tbd of libSystem\n",
+    "usr/include/stdio.h": b"/* fake stdio.h */\n",
+    f"{SDK_FRAMEWORK}/Versions/A/Foo.tbd": b"--- fake tbd of Foo\n",
+    f"{SDK_FRAMEWORK}/Versions/A/Headers/Foo.h": b"/* fake Foo.h */\n",
+    "usr/share/licenses/open-sdk/A licence.txt": b"a licence with a space in its name\n",
+}
+SDK_LINKS = {
+    f"{SDK_FRAMEWORK}/Versions/Current": "A",
+    f"{SDK_FRAMEWORK}/Foo.tbd": "Versions/Current/Foo.tbd",
+    f"{SDK_FRAMEWORK}/Headers": "Versions/Current/Headers",
+    "usr/lib/libc.tbd": "libSystem.B.tbd",
+}
+SDK_EMPTY_DIRS = ["usr/share/licenses/open-sdk/libiconv"]
+# Changes to the Open SDK archive (the lists stay those of the good one):
+#   sdk-changed-file: usr/include/stdio.h has other bytes;
+#   sdk-missing-file: usr/include/stdio.h is not there;
+#   sdk-extra-file: usr/include/extra.h is there too;
+#   sdk-link-target: usr/lib/libc.tbd points to ../include/stdio.h;
+#   sdk-extra-link: usr/lib/libm.tbd -> libSystem.B.tbd is there too;
+#   sdk-hardlink: a hard link member (another member kind);
+#   sdk-top: the top directory is Other.sdk.
+SDK_KINDS = [
+    "sdk-changed-file",
+    "sdk-missing-file",
+    "sdk-extra-file",
+    "sdk-link-target",
+    "sdk-extra-link",
+    "sdk-hardlink",
+    "sdk-top",
+]
+
+# A fake llvm-lipo with a fat format of its own: the line `!<fakefat>`, then
+# per slice the line `ARCH SIZE` and SIZE bytes. It takes -create IN... -output
+# OUT, OUT -archs, OUT -thin ARCH -output FILE and --version. MODE: good;
+# bad-slice (-thin arm64 gives the slice with its last byte changed);
+# bad-archs (-archs names the first slice only).
+FAKE_LIPO = """#!/usr/bin/env python3
+import sys
+MODE = "@MODE@"
+MAGIC = b"!<fakefat>\\n"
+def arch_of(data):
+    first = data.split(b"\\n", 1)[0].split()
+    if len(first) != 2 or first[0] != b"fake-macho":
+        sys.exit("fake lipo: not a fake Mach-O file")
+    return first[1].decode()
+def slices(path):
+    data = open(path, "rb").read()
+    if not data.startswith(MAGIC):
+        sys.exit("fake lipo: not a fake fat file")
+    i, out = len(MAGIC), []
+    while i < len(data):
+        j = data.index(b"\\n", i)
+        arch, size = data[i:j].decode().split()
+        out.append((arch, data[j + 1 : j + 1 + int(size)]))
+        i = j + 1 + int(size)
+    return out
+a = sys.argv[1:]
+if a == ["--version"]:
+    print("fake llvm-lipo version 23, mode " + MODE)
+    print("a second line")
+elif a[:1] == ["-create"] and len(a) >= 5 and a[-2] == "-output":
+    parts, seen = [], set()
+    for p in a[1:-2]:
+        data = open(p, "rb").read()
+        arch = arch_of(data)
+        if arch in seen:
+            sys.exit("fake lipo: two slices of " + arch)
+        seen.add(arch)
+        parts.append(f"{arch} {len(data)}\\n".encode() + data)
+    open(a[-1], "wb").write(MAGIC + b"".join(parts))
+elif len(a) == 2 and a[1] == "-archs":
+    archs = [s[0] for s in slices(a[0])]
+    print(" ".join(archs[:1] if MODE == "bad-archs" else archs))
+elif len(a) == 5 and a[1] == "-thin" and a[3] == "-output":
+    for arch, data in slices(a[0]):
+        if arch == a[2]:
+            if MODE == "bad-slice" and arch == "arm64":
+                data = data[:-1] + bytes([data[-1] ^ 1])
+            open(a[4], "wb").write(data)
+            break
+    else:
+        sys.exit("fake lipo: no slice " + a[2])
+else:
+    sys.exit("fake lipo: " + " ".join(a))
+"""
+LIPOS = {"lipo": "good", "lipo-bad-slice": "bad-slice", "lipo-bad-archs": "bad-archs"}
 
 
 def sha256_bytes(b):
@@ -556,12 +674,86 @@ def corrupt_bz2(path, member):
     open(path, "wb").write(bytes(raw))
 
 
+def pin_lines(group, key, path, name):
+    data = open(path, "rb").read()
+    return [
+        f"[{group}.{key}]",
+        f'file = "{name}"',
+        f'url = "https://example.invalid/{name}"',
+        f"size = {len(data)}",
+        f'sha256 = "{sha256_bytes(data)}"',
+        "",
+    ]
+
+
+def z3_zip(path, top, key, bad):
+    with zipfile.ZipFile(path, "w") as zf:
+        zip_add(zf, f"{top}/", b"", 0o755, stat.S_IFDIR)
+        zip_add(zf, f"{top}/bin/", b"", 0o755, stat.S_IFDIR)
+        data = Z3_ZIPS[key][1]
+        if key == "linux-x86_64" and bad == "z3-bin-link":
+            zip_add(zf, f"{top}/bin/z3", b"libz3.so", 0o777, stat.S_IFLNK)
+        elif not (key == "linux-x86_64" and bad == "z3-no-bin"):
+            zip_add(zf, f"{top}/bin/z3", data, 0o755)
+        lib = "libz3.so" if key == "linux-x86_64" else "libz3.dylib"
+        zip_add(zf, f"{top}/bin/{lib}", f"fake {lib} of {key}\n".encode(), 0o755)
+        zip_add(zf, f"{top}/include/z3.h", b"/* fake z3.h */\n", 0o644)
+        if key == "linux-x86_64" and bad == "z3-two-bin":
+            zip_add(zf, f"{top}/bin/z3", b"another z3\n", 0o755)
+        licence = Z3_LICENCE_TEXT
+        if key == "macos-arm64" and bad == "z3-licence-differs":
+            licence = b"z3: another licence text (fake)\n"
+        if not (key == "macos-x86_64" and bad == "z3-no-licence"):
+            zip_add(zf, f"{top}/LICENSE.txt", licence, 0o644)
+
+
+def write_z3_and_sdk(out, cache, bad):
+    """The three z3 zips, the Open SDK tar.xz (changed by a Z3_KINDS or
+    SDK_KINDS kind), the two lists of the good Open SDK and the fake lipos.
+    Returns the lines of pins.toml."""
+    pins = ["[z3-4.8.16]", 'version = "4.8.16"', ""]
+    for key, (top, _) in Z3_ZIPS.items():
+        path = os.path.join(cache, top + ".zip")
+        z3_zip(path, top, key, bad)
+        pins += pin_lines("z3-4.8.16", key, path, top + ".zip")
+    # The lists of the good tree, in the form of dist/open-sdk.*: sorted by
+    # bytes, `./` before each path.
+    with open(os.path.join(out, "open-sdk.files.sha256"), "w") as f:
+        for p in sorted(SDK_FILES, key=lambda p: p.encode()):
+            f.write(f"{sha256_bytes(SDK_FILES[p])}  ./{p}\n")
+    with open(os.path.join(out, "open-sdk.symlinks"), "w") as f:
+        for p in sorted(SDK_LINKS, key=lambda p: p.encode()):
+            f.write(f"./{p} -> {SDK_LINKS[p]}\n")
+    files = {p: (d, 0o644) for p, d in SDK_FILES.items()}
+    links = dict(SDK_LINKS)
+    top = SDK_TOP
+    if bad == "sdk-changed-file":
+        files["usr/include/stdio.h"] = (b"/* another stdio.h */\n", 0o644)
+    elif bad == "sdk-missing-file":
+        del files["usr/include/stdio.h"]
+    elif bad == "sdk-extra-file":
+        files["usr/include/extra.h"] = (b"/* not in the list */\n", 0o644)
+    elif bad == "sdk-link-target":
+        links["usr/lib/libc.tbd"] = "../include/stdio.h"
+    elif bad == "sdk-extra-link":
+        links["usr/lib/libm.tbd"] = "libSystem.B.tbd"
+    elif bad == "sdk-top":
+        top = "Other.sdk"
+    path = os.path.join(cache, SDK_FILE)
+    build_tar(path, top, files, links, "hardlink" if bad == "sdk-hardlink" else None, SDK_EMPTY_DIRS)
+    pins += ["[open-sdk]", 'sdk_version = "11.3"', ""]
+    pins += pin_lines("open-sdk", "macos-universal", path, SDK_FILE)
+    for name, mode in LIPOS.items():
+        write(os.path.join(out, name), FAKE_LIPO.replace("@MODE@", mode).encode(), 0o755)
+    return pins
+
+
 def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
     lst = read_list(list_path)
     removed = [
         l.strip() for l in open(removed_path).read().split("\n") if l.strip() and not l.strip().startswith("#")
     ]
-    if bad is not None and bad not in BAD_TAR + BAD_ZIP + CHAIN_LINUX + CHAIN_ZIP + CORRUPT_ZIP + OTHER:
+    if bad is not None and bad not in BAD_TAR + BAD_ZIP + CHAIN_LINUX + CHAIN_ZIP + CORRUPT_ZIP + OTHER + Z3_KINDS + SDK_KINDS:
         raise SystemExit(f"unknown kind {bad}")
     cache = os.path.join(out, "cache")
     os.makedirs(cache, exist_ok=True)
@@ -600,6 +792,7 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
             f'sha256 = "{sha256_bytes(data)}"',
             "",
         ]
+    pins += write_z3_and_sdk(out, cache, bad)
     with open(os.path.join(out, "pins.toml"), "w") as f:
         f.write("\n".join(pins))
 

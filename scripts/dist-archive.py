@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""The three archives of a Release (FEAT-0347, unit R5a; docs/design/
+"""The three archives of a Release (FEAT-0347, units R5a and R5b1; docs/design/
 23-distribution.md sections 8.1 to 8.3). Standard library only. It is run by
 scripts/dist-archive.sh, which takes the same arguments:
 
     scripts/dist-archive.sh --products DIR --version VER --out DIR
         [--os linux|windows|macos|all] [--pins FILE] [--cache DIR]
-        [--offline] [--epoch SECONDS]
+        [--offline] [--epoch SECONDS] [--lipo PATH]
+        [--open-sdk-files FILE] [--open-sdk-symlinks FILE]
 
 Input: products/<os>/ of scripts/dist-products.sh (each with its SHA256SUMS)
-and the pinned llvm-mingw archives of dist/pins.toml ([llvm-mingw]). Output:
+and the pinned archives of dist/pins.toml: the llvm-mingw releases
+([llvm-mingw]), the z3 zips ([z3-4.8.16]: linux-x86_64, macos-x86_64 and
+macos-arm64; ADR-422) and the Open SDK ([open-sdk.macos-universal]). Output:
 cirka-VER-linux-x86_64.tar.xz, cirka-VER-windows-x86_64.zip and
 cirka-VER-macos-universal.tar.xz in --out, each with a NAME.sha256 and one
-SHA256SUMS over the archives. z3, the Open SDK and the licence texts other
-than mingw-w64's are not here (R5b, R7).
+SHA256SUMS over the archives. The licence texts other than mingw-w64's and
+z3's are not here (R7).
 
 What it does, in this order:
 
@@ -53,7 +56,29 @@ What it does, in this order:
      copied here. The Windows archive's builtins are the Linux release's,
      like its sysroot; the Windows zip's copy is compared with them and the
      result (identical or differs) is printed, for information.
-  6. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
+  6. z3 (`unpack_z3`): each zip has one top directory, exactly one bin/z3
+     and a LICENSE.txt in the top directory, both regular files; only those
+     two members are written to disk. The Linux archive takes the Linux
+     zip's as libexec/z3 (0755) and share/licenses/z3/LICENSE.txt. The macOS
+     archive takes one universal libexec/z3 that --lipo (default
+     llvm-lipo-23 when it is on PATH, else llvm-lipo; the first line of its
+     --version is printed) makes with -create from the two macOS zips
+     (`make_universal_z3`): -archs must say exactly x86_64 and arm64, and
+     -thin of each must be that zip's bin/z3, byte for byte; the two
+     LICENSE.txt must be identical, and are copied once. The Windows archive
+     takes products/windows/libexec/z3.exe as it is when the product has it
+     (0755), and has no z3 otherwise (the log says so).
+  7. The Open SDK (`check_open_sdk`), for the Linux and macOS archives: the
+     pinned tar.xz unpacked by `unpack` (links to directories allowed) below
+     lib/cirka/sysroot/macos/<its top directory, MacOSX<sdk_version>.sdk>/,
+     and the tree compared exactly with --open-sdk-files (the regular files,
+     as `sha256sum` prints them, `./path`) and --open-sdk-symlinks (`./path ->
+     target`): the same files with the same SHA-256, the same links with the
+     same targets, nothing more (unpack refuses the other member kinds). A
+     difference fails with the counts and the first 10 differences. An
+     empty directory of the SDK is not kept (an archive holds the
+     directories above its files and links only).
+  8. Writes the archives (deterministic: see `write_tar_xz`, `write_zip`).
 
 Exit codes: 0 done; 1 a check failed (the message names the file and, where
 there are two, both values); 2 a wrong argument or an unreadable input.
@@ -125,6 +150,8 @@ ARCHIVES = {
         "sysroot": True,
         "licences": True,
         "exe": "bin/cirka",
+        "z3": "linux-x86_64",
+        "open_sdk": True,
     },
     "windows": {
         "suffix": "windows-x86_64",
@@ -134,6 +161,8 @@ ARCHIVES = {
         "sysroot": True,
         "licences": True,
         "exe": "bin/cirka.exe",
+        "z3": None,
+        "open_sdk": False,
     },
     "macos": {
         "suffix": "macos-universal",
@@ -143,6 +172,8 @@ ARCHIVES = {
         "sysroot": False,
         "licences": False,
         "exe": "bin/cirka",
+        "z3": "universal",
+        "open_sdk": True,
     },
 }
 ORDER = ["linux", "windows", "macos"]
@@ -152,6 +183,25 @@ LLVM_DIR = "libexec/llvm"
 LICENCE_SRC = "dist/licenses/mingw-w64"
 LICENCE_DST = "share/licenses/mingw-w64"
 LIST_FILE = "dist/llvm-tools.txt"
+
+# z3 (ADR-422, 23 section 8.3): the one group of dist/pins.toml that the
+# archives read, the two members taken from each zip, and where they go.
+Z3_GROUP = "z3-4.8.16"
+Z3_BIN = "bin/z3"
+Z3_LICENCE = "LICENSE.txt"
+Z3_DST = "libexec/z3"
+Z3_LICENCE_DST = "share/licenses/z3/LICENSE.txt"
+WINDOWS_Z3 = "libexec/z3.exe"
+Z3_MACOS = {"x86_64": "macos-x86_64", "arm64": "macos-arm64"}
+LIPO_DEFAULTS = ["llvm-lipo-23", "llvm-lipo"]
+
+# The Open SDK (23 sections 5.3 and 8.3).
+SDK_GROUP = "open-sdk"
+SDK_KEY = "macos-universal"
+SDK_DIR = "lib/cirka/sysroot/macos"
+SDK_FILES = "dist/open-sdk.files.sha256"
+SDK_LINKS = "dist/open-sdk.symlinks"
+MAX_DIFFS = 10
 
 
 class Refuse(Exception):
@@ -184,6 +234,9 @@ def parse_args(argv):
     p.add_argument("--cache", default=os.path.join(ROOT, "docs", "artifacts", "dist-cache"))
     p.add_argument("--offline", action="store_true")
     p.add_argument("--epoch", default=None)
+    p.add_argument("--lipo", default=None)
+    p.add_argument("--open-sdk-files", default=os.path.join(ROOT, *SDK_FILES.split("/")))
+    p.add_argument("--open-sdk-symlinks", default=os.path.join(ROOT, *SDK_LINKS.split("/")))
     return p.parse_args(argv)
 
 
@@ -199,9 +252,9 @@ def check_args(args):
         raise Usage(f"--version {args.version!r} is not [0-9]+.[0-9]+.[0-9]+ or the same with -dev")
     if args.os not in ("linux", "windows", "macos", "all"):
         raise Usage(f"--os is linux, windows, macos or all, not {args.os!r}")
-    for name in ("products", "out", "pins", "cache"):
+    for name in ("products", "out", "pins", "cache", "lipo", "open_sdk_files", "open_sdk_symlinks"):
         if getattr(args, name) == "":
-            raise Usage(f"--{name} needs a path, and is empty")
+            raise Usage(f"--{name.replace('_', '-')} needs a path, and is empty")
     args.products = os.path.realpath(args.products)
     args.out = os.path.realpath(args.out)
     args.cache = os.path.realpath(args.cache)
@@ -363,10 +416,24 @@ def check_product_runtime(name, rels):
 # --------------------------------------------------------------------- pins
 
 
+def pin_table(pins, group, path):
+    """The table [group]. A dot in a bare TOML key separates tables, so
+    [z3-4.8.16] is the table `16` of the table `8` of `z3-4`: it is walked as
+    TOML reads it (the header of dist/pins.toml is not quoted)."""
+    t = pins
+    for part in group.split("."):
+        if not isinstance(t, dict) or part not in t:
+            raise Usage(f"{path}: no [{group}]")
+        t = t[part]
+    if not isinstance(t, dict):
+        raise Usage(f"{path}: [{group}] is not a table")
+    return t
+
+
 def load_pin(pins, group, key, path):
     try:
-        e = pins[group][key]
-    except (KeyError, TypeError):
+        e = pin_table(pins, group, path)[key]
+    except (KeyError, TypeError, Usage):
         raise Usage(f"{path}: no [{group}.{key}]")
     if not isinstance(e, dict):
         raise Usage(f"{path}: [{group}.{key}] is not a table")
@@ -498,9 +565,10 @@ def read_tool_list(path):
 
 
 class Extracted:
-    def __init__(self, root, label):
+    def __init__(self, root, label, top):
         self.root = root
         self.label = label
+        self.top = top
         self.files = {}
         self.links = {}
 
@@ -686,7 +754,7 @@ def copy_member(opener, out, what):
             raise Refuse(f"{what}: cannot be written: {e}")
 
 
-def unpack(archive, label, dest, wanted):
+def unpack(archive, label, dest, wanted, dir_links=False):
     """Unpacks the members of `archive` (a tar.xz or a zip) for which
     `wanted(relative path)` is true, below `dest`, after the top directory
     that all members share. Refuses, naming `label` and the member: an
@@ -706,7 +774,9 @@ def unpack(archive, label, dest, wanted):
     checked once more on the disk (strict: it must exist, and be inside the
     tree). A corrupt member is refused naming the member: "cannot be read"
     when its data cannot be read, "cannot be written" when the disk refuses
-    it."""
+    it. A wanted link that ends at a directory is refused, unless
+    `dir_links` is true (the Open SDK's `Versions/Current -> A`): the
+    directory is then created with the others."""
     members = zip_members if archive.endswith(".zip") else tar_members
     top = None
     kinds = {}
@@ -774,13 +844,17 @@ def unpack(archive, label, dest, wanted):
         end_kind = "dir" if end == "" or end in below else kinds.get(end)
         if end_kind is None:
             raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, whose target is not in the archive")
-        if end_kind == "dir":
-            raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, which is a directory")
         need |= via
-        need.add(end)
         need_dirs |= dirs
+        if end_kind == "dir":
+            if not dir_links:
+                raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, which is a directory")
+            if end:
+                need_dirs.add(end)
+            continue
+        need.add(end)
 
-    ex = Extracted(dest, label)
+    ex = Extracted(dest, label, top)
     os.makedirs(dest, exist_ok=True)
     # The directories that the resolution walks through, so that the tree on
     # the disk resolves as the archive does (a link to a directory member
@@ -1040,13 +1114,171 @@ def make_sysroot(ex, work):
     return out
 
 
+# ------------------------------------------------------------------------- z3
+
+
+def unpack_z3(path, label, dest):
+    """One z3 zip of [z3-4.8.16]: one top directory (`unpack`), exactly one
+    bin/z3 and one LICENSE.txt in the top directory, both regular files.
+    Only those two members are written. Returns the Extracted."""
+    found = {Z3_BIN: [], Z3_LICENCE: []}
+    for raw, kind, _mode, _target, _opener in zip_members(path, label):
+        parts, why = norm_parts(raw)
+        if why or len(parts) < 2:
+            continue  # refused by `unpack` below, naming the member
+        rel = "/".join(parts[1:])
+        if rel in found:
+            found[rel].append(kind)
+    for rel, where in ((Z3_BIN, "below the top directory"), (Z3_LICENCE, "in the top directory")):
+        kinds = found[rel]
+        if len(kinds) != 1:
+            raise Refuse(f"{label}: {len(kinds)} members are {rel} {where}; a z3 zip has exactly one")
+        if kinds[0] != "file":
+            raise Refuse(f"{label}: {rel} is a {kinds[0]}, not a regular file")
+    want = set(found)
+    ex = unpack(path, label, dest, lambda rel: rel in want)
+    if sorted(ex.files) != sorted(want) or ex.links:
+        raise Refuse(f"{label}: the unpacking wrote {sorted(ex.files) + sorted(ex.links)}, not {sorted(want)}")
+    return ex
+
+
+def resolve_lipo(args):
+    """--lipo, or the first of LIPO_DEFAULTS on PATH (the last one when none
+    is). Prints the path and the first line of its --version (the image's
+    llvm-lipo is the one input of the archives that is not pinned)."""
+    if args.lipo is None:
+        args.lipo = next((n for n in LIPO_DEFAULTS if shutil.which(n)), LIPO_DEFAULTS[-1])
+    try:
+        r = subprocess.run(
+            [args.lipo, "--version"], capture_output=True, text=True, errors="replace", timeout=60
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Usage(f"--lipo {args.lipo}: cannot be run: {e}")
+    lines = [l.strip() for l in (r.stdout or r.stderr).split("\n") if l.strip()]
+    if r.returncode != 0 or not lines:
+        raise Usage(f"--lipo {args.lipo}: `--version` failed (exit {r.returncode})")
+    where = shutil.which(args.lipo) or args.lipo
+    note(f"llvm-lipo: {where}: {lines[0]}")
+
+
+def run_lipo(lipo, argv, what):
+    try:
+        r = subprocess.run([lipo] + argv, capture_output=True, text=True, errors="replace", timeout=600)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refuse(f"{lipo} {what}: cannot be run: {e}")
+    if r.returncode != 0:
+        tail = " ".join((r.stderr or r.stdout).split())[-300:]
+        raise Refuse(f"{lipo} {what} failed (exit {r.returncode}): {tail}")
+    return r.stdout
+
+
+def make_universal_z3(lipo, zips, work):
+    """The universal libexec/z3 of the macOS archive: `lipo -create` of the
+    two zips' bin/z3, checked with -archs (exactly x86_64 and arm64) and
+    -thin (each slice is its zip's bin/z3, byte for byte). `zips` maps the
+    architecture to (the zip's file name, its Extracted). Returns the path."""
+    out = os.path.join(work, "z3-universal", "z3")
+    os.makedirs(os.path.dirname(out))
+    inputs = [zips[a][1].files[Z3_BIN] for a in Z3_MACOS]
+    run_lipo(lipo, ["-create"] + inputs + ["-output", out], "-create")
+    archs = run_lipo(lipo, [out, "-archs"], "-archs").split()
+    if sorted(archs) != sorted(Z3_MACOS):
+        raise Refuse(
+            f"the universal z3: {lipo} -archs says {ascii(' '.join(archs))}, not exactly {' and '.join(Z3_MACOS)}"
+        )
+    for arch, (name, ex) in zips.items():
+        thin = os.path.join(work, "z3-universal", f"thin-{arch}")
+        run_lipo(lipo, [out, "-thin", arch, "-output", thin], f"-thin {arch}")
+        mine = sha256_file(thin)
+        theirs = sha256_file(ex.files[Z3_BIN])
+        if mine != theirs:
+            raise Refuse(
+                f"the universal z3: the {arch} slice (sha256 {mine[0]}, {mine[1]} bytes) is not "
+                f"{Z3_BIN} of {name} (sha256 {theirs[0]}, {theirs[1]} bytes)"
+            )
+    return out
+
+
+# ------------------------------------------------------------------ Open SDK
+
+
+def read_sdk_lists(files_path, links_path):
+    """--open-sdk-files (`<sha256>  ./<path>` per line) and
+    --open-sdk-symlinks (`./<path> -> <target>`): ({path: sha256},
+    {path: target}), the paths without the leading `./`."""
+    out = []
+    for path, rx, sha_first in (
+        (files_path, re.compile(r"([0-9a-f]{64})  \./(.+)"), True),
+        (links_path, re.compile(r"\./(.+?) -> (.+)"), False),
+    ):
+        try:
+            text = open(path, "rb").read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise Usage(f"{path}: cannot be read: {e}")
+        entries = {}
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        for i, line in enumerate(lines, 1):
+            m = whole(rx, line)
+            if not m:
+                raise Usage(f"{path} line {i}: not a line of the list")
+            rel, value = (m.group(2), m.group(1)) if sha_first else (m.group(1), m.group(2))
+            if rel in entries:
+                raise Usage(f"{path} line {i}: {ascii('./' + rel)} is listed twice")
+            entries[rel] = value
+        out.append(entries)
+    return out[0], out[1]
+
+
+def check_open_sdk(ex, label, files, links, lists):
+    """The unpacked Open SDK is exactly the tree of the two lists: the same
+    regular files with the same SHA-256, the same links with the same
+    targets. A difference fails with the counts and the first MAX_DIFFS."""
+    got = {rel: sha256_file(p)[0] for rel, p in ex.files.items()}
+    diffs = []
+    counts = {}
+
+    def add(kind, rel, text=""):
+        counts[kind] = counts.get(kind, 0) + 1
+        diffs.append((rel, f"{kind} {ascii('./' + rel)}{text}"))
+
+    for rel in sorted(set(files) | set(got)):
+        if rel not in got:
+            add("missing file", rel)
+        elif rel not in files:
+            add("extra file", rel)
+        elif got[rel] != files[rel]:
+            add("changed file", rel, f" (sha256 {got[rel]}, the list says {files[rel]})")
+    for rel in sorted(set(links) | set(ex.links)):
+        if rel not in ex.links:
+            add("missing link", rel)
+        elif rel not in links:
+            add("extra link", rel, f" (to {ascii(ex.links[rel])})")
+        elif ex.links[rel] != links[rel]:
+            add("changed link", rel, f" (to {ascii(ex.links[rel])}, the list says {ascii(links[rel])})")
+    if diffs:
+        diffs.sort()
+        summary = "; ".join(
+            f"{what}s: " + ", ".join(f"{counts.get(f'{k} {what}', 0)} {k}" for k in ("missing", "extra", "changed"))
+            for what in ("file", "link")
+        )
+        first = "; ".join(t for _, t in diffs[:MAX_DIFFS])
+        raise Refuse(
+            f"{label}: the tree is not the one of {lists} "
+            f"({len(diffs)} difference{'' if len(diffs) == 1 else 's'}: {summary}); "
+            f"the first {min(len(diffs), MAX_DIFFS)}: {first}"
+        )
+
+
 def assemble(name, ctx):
     spec = ARCHIVES[name]
     tree = Tree()
     own_rels = ctx["rels"][name]
     for rel in own_rels:
         src = os.path.join(ctx["products"], name, rel)
-        tree.add_file(rel, src, file_mode(src))
+        # The Windows z3 of the products (R6) is an executable: 0755 as the others.
+        tree.add_file(rel, src, 0o755 if rel == WINDOWS_Z3 else file_mode(src))
     for t in spec["triples"]:
         owner = RUNTIMES[t][0]
         if owner == name:
@@ -1075,6 +1307,17 @@ def assemble(name, ctx):
             raise Refuse(f"{LICENCE_SRC} has no file")
         for rel in files:
             tree.add_file(f"{LICENCE_DST}/{rel}", os.path.join(src_dir, rel), 0o644)
+    if spec["z3"]:
+        z3, licence = ctx["z3"][spec["z3"]]
+        tree.add_file(Z3_DST, z3, 0o755)
+        tree.add_file(Z3_LICENCE_DST, licence, 0o644)
+    if spec["open_sdk"]:
+        sdk = ctx["sdk"]
+        base = f"{SDK_DIR}/{sdk.top}"
+        for rel in sorted(sdk.files):
+            tree.add_file(f"{base}/{rel}", sdk.files[rel], file_mode(sdk.files[rel]))
+        for rel in sorted(sdk.links):
+            tree.add_link(f"{base}/{rel}", sdk.links[rel])
     return tree
 
 
@@ -1118,11 +1361,35 @@ def run(args):
         if h not in lists:
             raise Usage(f"{LIST_FILE}: no part [{h}]")
 
-    # 3. The pinned archives: checked by size and hash before any use.
+    # 3. The pinned archives: checked by size and hash before any use (the
+    # llvm-mingw releases first, then the z3 zips, then the Open SDK).
     pin_of = {h: load_pin(pins, "llvm-mingw", h, args.pins) for h in hosts}
+    z3_keys = []
+    if any(ARCHIVES[s]["z3"] == "linux-x86_64" for s in systems):
+        z3_keys.append("linux-x86_64")
+    if any(ARCHIVES[s]["z3"] == "universal" for s in systems):
+        z3_keys += list(Z3_MACOS.values())
+    z3_pin = {k: load_pin(pins, Z3_GROUP, k, args.pins) for k in z3_keys}
+    need_sdk = any(ARCHIVES[s]["open_sdk"] for s in systems)
+    sdk_pin = load_pin(pins, SDK_GROUP, SDK_KEY, args.pins) if need_sdk else None
+    sdk_top = None
+    sdk_lists = None
+    if need_sdk:
+        ver = pin_table(pins, SDK_GROUP, args.pins).get("sdk_version")
+        if not isinstance(ver, str) or not whole(r"[0-9]+(\.[0-9]+)*", ver):
+            raise Usage(f"{args.pins}: [{SDK_GROUP}] `sdk_version` is not a version")
+        sdk_top = f"MacOSX{ver}.sdk"
+        sdk_lists = read_sdk_lists(args.open_sdk_files, args.open_sdk_symlinks)
     paths = {h: fetch_pinned(pin_of[h], args.cache, args.offline) for h in hosts}
     for h in hosts:
         note(f"{pin_of[h]['file']}: size and sha256 are the pin's")
+    z3_path = {k: fetch_pinned(z3_pin[k], args.cache, args.offline) for k in z3_keys}
+    for k in z3_keys:
+        note(f"{z3_pin[k]['file']}: size and sha256 are the pin's")
+    sdk_path = None
+    if need_sdk:
+        sdk_path = fetch_pinned(sdk_pin, args.cache, args.offline)
+        note(f"{sdk_pin['file']}: size and sha256 are the pin's")
 
     need_sysroot = any(ARCHIVES[s]["sysroot"] for s in systems)
     sysroot_files = layout_sysroot_list() if need_sysroot else set()
@@ -1169,16 +1436,59 @@ def run(args):
         if need_sysroot:
             sysroot = make_sysroot(unpacked["linux-x86_64"], work)
 
+        # 6. z3: the Linux zip's, the universal of the two macOS zips, and the
+        # Windows z3.exe of the products when there is one.
+        z3_ex = {}
+        for k in z3_keys:
+            z3_ex[k] = unpack_z3(z3_path[k], z3_pin[k]["file"], os.path.join(work, "z3-" + k))
+            note(f"{z3_pin[k]['file']}: unpacked {Z3_BIN} and {Z3_LICENCE}")
+        z3 = {}
+        if "linux-x86_64" in z3_ex:
+            ex = z3_ex["linux-x86_64"]
+            z3["linux-x86_64"] = (ex.files[Z3_BIN], ex.files[Z3_LICENCE])
+        if any(ARCHIVES[s]["z3"] == "universal" for s in systems):
+            zips = {a: (z3_pin[k]["file"], z3_ex[k]) for a, k in Z3_MACOS.items()}
+            licences = [(name, ex.files[Z3_LICENCE]) for name, ex in zips.values()]
+            (name_a, lic_a), (name_b, lic_b) = licences
+            if sha256_file(lic_a) != sha256_file(lic_b):
+                raise Refuse(f"the {Z3_LICENCE} of {name_a} and of {name_b} differ: the macOS archive copies one")
+            universal = make_universal_z3(args.lipo, zips, work)
+            note(
+                f"macos: the universal {Z3_DST} holds {' and '.join(Z3_MACOS)}, each slice the "
+                f"{Z3_BIN} of its zip; one {Z3_LICENCE} (the two are identical)"
+            )
+            z3["universal"] = (universal, lic_a)
+        if "windows" in systems:
+            if WINDOWS_Z3 in rels["windows"]:
+                note(f"windows: {WINDOWS_Z3} from the products")
+            else:
+                note("windows: no z3.exe in the products")
+
+        # 7. The Open SDK: unpacked, and compared with the two lists.
+        sdk = None
+        if need_sdk:
+            sdk = unpack(sdk_path, sdk_pin["file"], os.path.join(work, "open-sdk"), lambda rel: True, dir_links=True)
+            if sdk.top != sdk_top:
+                raise Refuse(f"{sdk_pin['file']}: the top directory is {ascii(sdk.top)}, not {sdk_top}")
+            lists_name = f"{args.open_sdk_files} and {args.open_sdk_symlinks}"
+            check_open_sdk(sdk, sdk_pin["file"], sdk_lists[0], sdk_lists[1], lists_name)
+            note(
+                f"{sdk_pin['file']}: {len(sdk.files)} files and {len(sdk.links)} links, "
+                f"the tree of {lists_name}"
+            )
+
         ctx = {
             "products": args.products,
             "rels": rels,
             "lists": lists,
             "unpacked": unpacked,
             "sysroot": sysroot,
+            "z3": z3,
+            "sdk": sdk,
         }
         trees = {s: assemble(s, ctx) for s in systems}
 
-        # 6. Write.
+        # 8. Write.
         if not os.path.isdir(args.out):
             os.mkdir(args.out)
         sums = []
@@ -1219,6 +1529,8 @@ def main(argv):
     try:
         args = parse_args(argv)
         check_args(args)
+        if "macos" in args.systems:
+            resolve_lipo(args)
         run(args)
     except Usage as e:
         print(f"{TAG}{e}", file=sys.stderr)
