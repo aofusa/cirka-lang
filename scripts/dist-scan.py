@@ -5,7 +5,11 @@ check 6b); nothing in the tree is executed.
 
     python3 -I -B scripts/dist-scan.py --tree DIR --kind linux|windows|macos|light|full \\
         --manifest FILE --external FILE --open-sdk FILE --open-sdk-symlinks FILE \\
-        --licences FILE [--apple-sdk FILE] [--readelf PATH]
+        --licences FILE [--z3-version N.N.N] [--apple-sdk FILE] [--readelf PATH]
+
+--z3-version is the pinned z3 version (dist/pins.toml; scripts/dist-scan-
+archives.sh reads it there). It is required for the archive kinds (linux,
+windows, macos): check 3 allows z3's version text in the z3 binaries.
 
 --tree is an unpacked archive, or the install prefix of an image unpacked to a
 directory (how an image becomes a tree is FEAT-0348's). The walk never follows
@@ -13,8 +17,10 @@ a symlink.
 
 Output: one line `FAIL <check> <path>: <reason>` per failure (at most 100 per
 check, then one line `FAIL <check> -: <n> more not listed`), then one line
-`ok <check>` per check that passed and `skip <check>` per check that did not
-apply, then one summary line. The checks are named 1, 2, 3, 4a, 4b, 4c, 4d, 5,
+`note <check> [<path>]: <text>` per note (a rule that applied, such as the
+rule for binaries, which is always noted, or an allowance with its count;
+never a failure), then one line `ok <check>` per check that passed and
+`skip <check>` per check that did not apply, then one summary line. The checks are named 1, 2, 3, 4a, 4b, 4c, 4d, 5,
 6, 6a, 6b and links. **The scan never prints what it matched**: a failure says
 the check, the path (control and non-ASCII characters are escaped), the kind of
 match and the byte offset. The output goes to public CI logs, and a printed
@@ -50,15 +56,33 @@ The checks (the numbers are those of section 10.5):
          `/` (escaped literals, JSON's `\\/`). In a PE file the UTF-16LE
          strings (runs of at least 4 printable ASCII characters, each
          followed by a NUL byte, at any offset) are checked too, by checks 3
-         and 5; the offset is the byte offset in the file. Only the ssh form
-         is exempt under share/licenses/ and share/examples/. A file that
+         and 5; the offset is the byte offset in the file. A binary (by its
+         first bytes: ELF, Mach-O thin or fat in either byte order, PE, or
+         an `ar` archive) is searched for the ssh form's case (b) only, in
+         its bytes and in a PE's UTF-16LE strings (cases (a) and (c) match
+         machine code and Objective-C type encodings); every other form
+         applies to it. A text file (and a symlink's target text) gets all
+         three cases. Only the ssh form is exempt under share/licenses/ and
+         share/examples/. In the archive kinds, three allowances for the z3
+         binaries (each match judged alone; every other match of the form
+         still fails; the report notes the count, never the text): in
+         libexec/z3 and libexec/z3.exe, an IPv4-form match whose whole text
+         is the --z3-version followed by `.0` (z3's version text; bytes and
+         UTF-16LE); in libexec/z3.exe, ASCII only, a home directory path
+         match that is exactly one of the two directories of the upstream
+         llvm-mingw CI's work directory under the runner's home
+         (`work/llvm-mingw/llvm-mingw/llvm-project/libcxxabi/src/` and its
+         `demangle/`; the assertion strings of the static libc++abi that the
+         z3 build links), then one file name ([A-Za-z0-9_.-]+, not `.`, no
+         `..`), then the end of the string (a byte that cannot go on a path,
+         or the end of the file). A file that
          starts with the magic of gzip, zip, xz, bzip2, zstd, 7z, lz4, rar,
          compress or lzip, and an ELF file with a SHF_COMPRESSED section or a
          section named .zdebug*, fail 3: their content cannot be checked. A
-         file listed in --external is checked by hash only: a mismatch is
-         `FAIL 3`; a listed path that is absent is no failure (one list
-         covers several archives); a listed path that is not a regular file
-         fails.
+         file listed in the --kind section of --external is checked by hash
+         only: a mismatch is `FAIL 3`; a listed path that is missing from
+         the tree, or is not a regular file (a link, a directory), fails 3
+         (the list has one section per archive kind, so it is exact).
   4a     no Microsoft or Apple name: libcmt*.lib, libucrt*.lib,
          libvcruntime*.lib, kernel32.lib, msvcrt*.lib, vcruntime*.dll,
          msvcp*.dll, *.sdk, MacOSX*, *.tbd (any case, and without trailing
@@ -76,8 +100,11 @@ The checks (the numbers are those of section 10.5):
          name is a Microsoft CRT object (an .obj member whose name holds
          vctools, crts, libcmt, libvcruntime, libucrt, vcruntime or msvcrt),
          no Microsoft copyright string ("copyright", "(c)" or the sign, then
-         the name; ASCII, UTF-8 or UTF-16LE, any case) in a member or a PE,
-         and no PE import of VCRUNTIME*, MSVCP* or msvcrt.dll. A GNU `/N`
+         the name; ASCII, UTF-8 or UTF-16LE, any case) in a member or a PE
+         (in the archive kinds, libexec/z3.exe may hold z3's own banner,
+         the exact ASCII bytes of src/shell/main.cpp line 78 of the pinned
+         source: each match is judged alone, the banner is noted, any other
+         match fails), and no PE import of VCRUNTIME*, MSVCP* or msvcrt.dll. A GNU `/N`
          member name with no `//` table, or with an offset past it, fails
          (unreadable member name); a long name ends at the first NUL or at
          `/` and a newline. A thin archive (`!<thin>\n`) fails. The member
@@ -147,21 +174,29 @@ The checks (the numbers are those of section 10.5):
          after 40 hops (a loop), when `..` leaves the root, when a link on
          the way is absolute, and when a component does not exist.
 
-The manifest (--manifest): sections [linux], [windows], [macos], [light] and
-[full]; one pattern per line; a line that starts with `#` and a blank line are
-ignored; a line is the whole pattern (names may hold spaces). Only the section
-of --kind applies (and it must exist). A pattern is a path relative to the
+The three lists of R7 (--manifest, --external, --licences) have one format:
+sections [linux], [windows], [macos], [light] and [full]; a line that starts
+with `#` and a blank line are ignored; only the section of --kind is used; a
+line before the first section, an unknown section, a section given twice and
+a missing section for --kind are usage errors (exit 2). (One path can hold
+different files in two archives: libexec/llvm/bin/clang is the Linux build in
+one and the macOS build in the other.)
+
+The manifest (--manifest): one pattern per line; a line is the whole pattern
+(names may hold spaces). A pattern is a path relative to the
 tree root: `*` matches within one path component, a final `/**` matches
 everything below a directory; there is no other wildcard.
 
 The hash lists (--external, --open-sdk, --apple-sdk) are in the `sha256sum`
 format: 64 lower-case hex digits, two spaces, the path (which may hold
-spaces). --external paths are relative to the tree root. --open-sdk paths are
+spaces). --external paths are relative to the tree root, each at most once in
+a section (scripts/dist-archive.py --external-out writes the list). --open-sdk paths are
 `./<path>` relative to lib/cirka/sysroot/macos/MacOSX11.3.sdk/, as
 dist/open-sdk.files.sha256 has them. --apple-sdk uses only the hashes.
 --open-sdk-symlinks has one line `./<path> -> <target text>` per symlink,
 as dist/open-sdk.symlinks has them. --licences has one path per line,
-relative to share/licenses/ (`#` comments and blank lines are ignored).
+relative to share/licenses/; a section of an archive kind must list at least
+one, a section of light or full may be empty.
 
 The scan builds the strings it looks for from pieces, so that this file holds
 none of them (our own pre-push scan reads the lines we add).
@@ -219,15 +254,16 @@ _LOGIN = rb"[A-Za-z_][A-Za-z0-9._-]{0,31}"
 _HOST_LABEL = rb"[A-Za-z0-9][A-Za-z0-9-]*"
 _HOST_ANY = _HOST_LABEL + rb"(?:\.[A-Za-z0-9-]+)*"
 _LEFT = rb"(?<![A-Za-z0-9._@-])"
-# The ssh form (three cases, see the header): (a) login@host followed by : and
-# a character that is not white space, @ or :; (b) login@host later on the same
-# line (at most 200 bytes) than the word ssh, scp, sftp or rsync (ssh:// and
-# sftp:// included); (c) a standalone lower-case login@host without a dot.
-_SSH = (
-    _LEFT + _LOGIN + rb"@" + _HOST_ANY + rb":[^\s@:]"
-    + rb"|\b(?:ssh|scp|sftp|rsync)\b[^\n]{0,200}" + _LEFT + _LOGIN + rb"@" + _HOST_LABEL
-    + rb"|(?<![^\s\"'(=,])[a-z_][a-z0-9_-]*@[a-z0-9][a-z0-9-]*(?![^\s\"'),;])"
-)
+# The ssh form (three cases, see the header), one regex per case:
+# (a) login@host followed by : and a character that is not white space, @ or :;
+# (b) login@host later on the same line (at most 200 bytes) than the word ssh,
+# scp, sftp or rsync (ssh:// and sftp:// included); (c) a standalone lower-case
+# login@host without a dot. _SSH is their union: a text file is searched for
+# all three, a binary for (b) only (BINARY_FORMS).
+_SSH_A = _LEFT + _LOGIN + rb"@" + _HOST_ANY + rb":[^\s@:]"
+_SSH_B = rb"\b(?:ssh|scp|sftp|rsync)\b[^\n]{0,200}" + _LEFT + _LOGIN + rb"@" + _HOST_LABEL
+_SSH_C = rb"(?<![^\s\"'(=,])[a-z_][a-z0-9_-]*@[a-z0-9][a-z0-9-]*(?![^\s\"'),;])"
+_SSH = _SSH_A + rb"|" + _SSH_B + rb"|" + _SSH_C
 
 
 class Form:
@@ -254,6 +290,34 @@ class Form:
         if m and (not self.strict_end or m.end() < hi or hi >= len(data)):
             return m.start()
         return None
+
+    def _starts(self, data):
+        """The candidates: the offsets of the cheap regex's matches, or of
+        every anchor's occurrences, in order."""
+        if self.cand is not None:
+            return [m.start() for m in self.cand.finditer(data)]
+        out = []
+        for anchor in self.anchors:
+            i = data.find(anchor)
+            while i >= 0:
+                out.append(i)
+                i = data.find(anchor, i + 1)
+        return sorted(out)
+
+    def matches(self, data):
+        """Every match, as sorted (start, end) pairs: for each candidate at i,
+        the matches of its window that hold i (a match that the window cut,
+        with `strict_end`, is not taken). Slower than `first`: the scan uses
+        it only where each match is judged alone (the z3 allowances)."""
+        found = set()
+        for i in self._starts(data):
+            hi = i + self.after
+            for m in self.rx.finditer(data, max(0, i - self.before), hi):
+                if self.strict_end and not (m.end() < hi or hi >= len(data)):
+                    continue
+                if m.start() <= i < m.end():
+                    found.add((m.start(), m.end()))
+        return sorted(found)
 
     def first(self, data):
         """The offset of the first match (the least offset of an anchor's
@@ -318,6 +382,42 @@ FORMS = (
         strict_end=True,
     ),
 )
+HOME_LABEL = "home directory path"
+IPV4_LABEL = "IPv4 address"
+
+# The forms of check 3 in a binary (ELF, Mach-O, PE, ar; `is_binary`): the same,
+# but the ssh form is its case (b) only, with the same label, candidates, window
+# and strict end. Cases (a) and (c) match machine code and Objective-C type
+# encodings in binaries; case (b) needs the word ssh, scp, sftp or rsync first.
+SSH_B_FORM = Form(
+    SSH_LABEL,
+    _SSH_B,
+    cand=rb"[A-Za-z0-9_.-]@[A-Za-z0-9]",
+    before=260,
+    after=300,
+    strict_end=True,
+)
+BINARY_FORMS = tuple(SSH_B_FORM if f.label == SSH_LABEL else f for f in FORMS)
+BINARY_NOTE = "binaries (ELF, Mach-O, PE, ar) are searched for the ssh form's case (b) only"
+
+# The z3 binaries of the archive kinds (FEAT-0347 R7b1): scanned like our
+# files, with three allowances, each for one exact text and judged match by
+# match (every other match of the same form still fails):
+#   check 3, IPv4: in libexec/z3 and libexec/z3.exe, a match whose whole text
+#     is the pinned z3 version followed by `.0` (--z3-version; z3's version
+#     text), in the bytes and in a PE's UTF-16LE strings;
+#   check 3, home directory path: in libexec/z3.exe only, ASCII, a match that is
+#     one of LLVM_MINGW_DIRS, then one file name, then the end of the string
+#     (the assertion strings of the static libc++abi of the pinned llvm-mingw,
+#     built in the upstream CI's work directory under the runner's home);
+#   check 4d: in libexec/z3.exe only, a copyright match that is z3's own banner,
+#     ASCII (src/shell/main.cpp line 78 of the pinned source; z3 is MIT
+#     licensed and Microsoft is its copyright holder).
+Z3_BINARIES = ("libexec/z3", "libexec/z3.exe")
+_LLVM_MINGW_SRC = b"/" + b"home" + b"/runner/work/llvm-mingw/llvm-mingw/llvm-project/libcxxabi/src/"
+LLVM_MINGW_DIRS = (_LLVM_MINGW_SRC, _LLVM_MINGW_SRC + b"demangle/")
+_FILE_NAME = re.compile(rb"[A-Za-z0-9_.-]+")
+_NAME_GOES_ON = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
 
 # The forms of check 5: each starts at its anchor.
 SECRETS = (
@@ -361,6 +461,28 @@ COPYRIGHT = re.compile(
     + b"".join(bytes([c]) + rb"\x00" for c in _MS),
     re.I,
 )
+
+
+def find_copyrights(data):
+    """Every copyright string in `data`, as sorted (start, end) pairs: for
+    each place of the company name (found in a lower-case copy, any case),
+    the matches near it that hold it. Slower than `find_copyright`: check 4d
+    uses it only for the file with an allowance (libexec/z3.exe)."""
+    low = data.lower()
+    found = set()
+    for anchor in (_MS, _MS_WIDE):
+        i = low.find(anchor)
+        while i >= 0:
+            for m in COPYRIGHT.finditer(data, max(0, i - 120), i + 24):
+                if m.start() <= i < m.end():
+                    found.add((m.start(), m.end()))
+            i = low.find(anchor, i + 1)
+    return sorted(found)
+
+
+# z3's own banner (check 4d's allowance in libexec/z3.exe, see Z3_BINARIES):
+# the ASCII bytes of line 78 of src/shell/main.cpp of the pinned source.
+Z3_BANNER = b"(C) Copyright 2006-2016 " + b"Micro" + b"soft" + b" Corp."
 
 
 def find_copyright(data):
@@ -472,14 +594,40 @@ def relative_path_problem(path):
     return None
 
 
-def read_hashes(path, what, dot_slash=False, check_paths=True):
-    """{path: hash} of a sha256sum list. With dot_slash, each path starts with
-    `./`, which is cut off. Without check_paths only the hashes matter (the
-    list of an Apple SDK): a path is any text, and a hash listed twice is kept."""
-    out = {}
+def read_sections(path, what, kind):
+    """The sections of a list (--manifest, --external, --licences): {section:
+    [(line number, line)]}. The sections are [linux], [windows], [macos],
+    [light] and [full]; a line that starts with `#` and a blank line are
+    ignored. A line before the first section, an unknown section, a section
+    given twice and no section for --kind are usage errors."""
+    sections = {}
+    current = None
     for n, line in enumerate(read_text(path, what).split("\n"), 1):
-        if line == "":
+        if line.strip() == "" or line.startswith("#"):
             continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            if current not in KINDS:
+                raise Usage(f"{what}, line {n}: an unknown section")
+            if current in sections:
+                raise Usage(f"{what}, line {n}: a section given twice")
+            sections[current] = []
+            continue
+        if current is None:
+            raise Usage(f"{what}, line {n}: a line before the first section")
+        sections[current].append((n, line))
+    if kind not in sections:
+        raise Usage(f"{what} has no section for --kind {kind}")
+    return sections
+
+
+def hash_entries(lines, what, dot_slash=False, check_paths=True):
+    """{path: hash} of [(line number, line)] in the sha256sum form. With
+    dot_slash, each path starts with `./`, which is cut off. Without
+    check_paths only the hashes matter (the list of an Apple SDK): a path is
+    any text, and a hash listed twice is kept."""
+    out = {}
+    for n, line in lines:
         m = whole(r"([0-9a-f]{64})  (.+)", line, re.S)
         if not m:
             raise Usage(f"{what}, line {n}: not the sha256sum form (64 hex digits, two spaces, a path)")
@@ -498,6 +646,23 @@ def read_hashes(path, what, dot_slash=False, check_paths=True):
             raise Usage(f"{what}, line {n}: a path listed twice")
         out[name] = digest
     return out
+
+
+def read_hashes(path, what, dot_slash=False, check_paths=True):
+    """{path: hash} of a sha256sum list with no sections (--open-sdk,
+    --apple-sdk); see hash_entries."""
+    lines = [(n, line) for n, line in enumerate(read_text(path, what).split("\n"), 1) if line != ""]
+    return hash_entries(lines, what, dot_slash, check_paths)
+
+
+def read_external(path, what, kind):
+    """{path: hash} of the --kind section of the external list. Every
+    section is read and checked (the sha256sum form, a path at most once in
+    a section); one path may have another hash in another section (the
+    Linux and the macOS clang are different files at the same path)."""
+    sections = read_sections(path, what, kind)
+    parsed = {k: hash_entries(v, what) for k, v in sections.items()}
+    return parsed[kind]
 
 
 def read_symlinks(path, what):
@@ -519,18 +684,24 @@ def read_symlinks(path, what):
     return out
 
 
-def read_licences(path, what):
-    out = []
-    for n, line in enumerate(read_text(path, what).split("\n"), 1):
-        if line == "" or line.startswith("#"):
-            continue
-        problem = relative_path_problem(line)
-        if problem:
-            raise Usage(f"{what}, line {n}: the path has {problem}")
-        out.append(line)
-    if not out:
-        raise Usage(f"{what} lists no licence text")
-    return out
+def read_licences(path, what, kind):
+    """The paths of the --kind section of the licence list, relative to
+    share/licenses/. Every section is checked; a section of an archive kind
+    (linux, windows, macos) must list at least one text, a section of light
+    or full may be empty."""
+    sections = read_sections(path, what, kind)
+    out = {}
+    for k, lines in sections.items():
+        paths = []
+        for n, line in lines:
+            problem = relative_path_problem(line)
+            if problem:
+                raise Usage(f"{what}, line {n}: the path has {problem}")
+            paths.append(line)
+        if not paths and k in ARCHIVE_KINDS:
+            raise Usage(f"{what}: the section [{k}] lists no licence text")
+        out[k] = paths
+    return out[kind]
 
 
 def compile_pattern(text, what, n):
@@ -554,23 +725,9 @@ def compile_pattern(text, what, n):
 
 
 def read_manifest(path, what, kind):
-    sections = {}
-    current = None
-    for n, line in enumerate(read_text(path, what).split("\n"), 1):
-        if line.strip() == "" or line.startswith("#"):
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            current = line[1:-1]
-            if current not in KINDS:
-                raise Usage(f"{what}, line {n}: an unknown section")
-            sections.setdefault(current, [])
-            continue
-        if current is None:
-            raise Usage(f"{what}, line {n}: a pattern before the first section")
-        sections[current].append(compile_pattern(line, what, n))
-    if kind not in sections:
-        raise Usage(f"{what} has no section for --kind {kind}")
-    return sections[kind]
+    sections = read_sections(path, what, kind)
+    compiled = {k: [compile_pattern(line, what, n) for n, line in v] for k, v in sections.items()}
+    return compiled[kind]
 
 
 # ----------------------------------------------------------------- the tree
@@ -646,9 +803,15 @@ class Report:
     def __init__(self):
         self.fails = {c: [] for c in CHECKS}
         self.skipped = {}
+        self.notes = []
 
     def fail(self, check, path, reason):
         self.fails[check].append((path, reason))
+
+    def note(self, check, path, text):
+        """A line `note <check> <path>: <text>` (or `note <check>: <text>` with
+        no path): what a rule did, never a failure and never a matched text."""
+        self.notes.append((check, path, text))
 
     def total(self):
         return sum(len(v) for v in self.fails.values())
@@ -661,6 +824,8 @@ class Report:
                 out.append(f"FAIL {c} {esc(path)}: {reason}")
             if len(items) > LIST_LIMIT:
                 out.append(f"FAIL {c} -: {len(items) - LIST_LIMIT} more not listed")
+        for c, path, text in self.notes:
+            out.append(f"note {c} {esc(path)}: {text}" if path else f"note {c}: {text}")
         for c in CHECKS:
             if c in self.skipped:
                 out.append(f"skip {c}: {self.skipped[c]}")
@@ -780,16 +945,76 @@ def link_problem(tree, rel, target):
     return None
 
 
-def string_forms(data, ssh_exempt):
-    """Check 3 on bytes: [(label, offset)], the first match of each form."""
+def string_forms(data, ssh_exempt, binary=False, allow=None, allowed=None):
+    """Check 3 on bytes: [(label, offset)], the first match of each form. A
+    binary gets BINARY_FORMS (the ssh form is its case (b) only). `allow` maps
+    a label to a judge(data, start, end) that allows one match: such a form is
+    looked at match by match, it fails at its first match that is not allowed,
+    and the allowed ones are counted in `allowed` (label -> number)."""
     found = []
-    for form in FORMS:
+    for form in BINARY_FORMS if binary else FORMS:
         if ssh_exempt and form.label == SSH_LABEL:
             continue
-        at = form.first(data)
-        if at is not None:
-            found.append((form.label, at))
+        judge = (allow or {}).get(form.label)
+        if judge is None:
+            at = form.first(data)
+            if at is not None:
+                found.append((form.label, at))
+            continue
+        bad = None
+        n = 0
+        for start, end in form.matches(data):
+            if judge(data, start, end):
+                n += 1
+            elif bad is None:
+                bad = start
+        if bad is not None:
+            found.append((form.label, bad))
+        if n and allowed is not None:
+            allowed[form.label] = allowed.get(form.label, 0) + n
     return found
+
+
+def z3_version_text(version):
+    """The judge of check 3's IPv4 allowance: the match's whole text is the
+    pinned z3 version followed by `.0`."""
+    text = (version + ".0").encode("ascii")
+
+    def judge(data, start, end):
+        return data[start:end] == text
+
+    return judge
+
+
+def llvm_mingw_build_dir(data, start, end):
+    """The judge of check 3's home directory path allowance in libexec/z3.exe:
+    at the match, exactly one of LLVM_MINGW_DIRS, then one file name
+    (`[A-Za-z0-9_.-]+`, not `.` and without `..`), then the end of the string
+    (a byte that cannot go on a path, or the end of the file)."""
+    for prefix in LLVM_MINGW_DIRS:
+        if not data.startswith(prefix, start):
+            continue
+        m = _FILE_NAME.match(data, start + len(prefix))
+        if m is None:
+            continue
+        name = m.group()
+        if name == b"." or b".." in name:
+            continue
+        if m.end() >= len(data) or data[m.end()] not in _NAME_GOES_ON:
+            return True
+    return False
+
+
+def z3_allowances(rel, kind, version):
+    """Check 3's allowances for one file: (for its bytes, for its UTF-16LE
+    strings), each a label -> judge map, or None."""
+    if kind not in ARCHIVE_KINDS or rel not in Z3_BINARIES:
+        return None, None
+    wide = {IPV4_LABEL: z3_version_text(version)}
+    narrow = dict(wide)
+    if rel == WINDOWS_Z3:
+        narrow[HOME_LABEL] = llvm_mingw_build_dir
+    return narrow, wide
 
 
 def secret_forms(data):
@@ -827,14 +1052,14 @@ def wide_offset(starts, at):
     return start + 2 * (at - joined)
 
 
-def wide_forms(data, ssh_exempt, forms=None):
+def wide_forms(data, ssh_exempt, forms=None, binary=False, allow=None, allowed=None):
     """string_forms (or, with forms=SECRETS, secret_forms) on the UTF-16LE
     strings of a PE; the offset is the byte offset in the file."""
     text, starts = wide_strings(data)
     if not starts:
         return []
     if forms is None:
-        found = string_forms(text, ssh_exempt)
+        found = string_forms(text, ssh_exempt, binary, allow, allowed)
     else:
         found = secret_forms(text)
     return [(label + " (UTF-16LE)", wide_offset(starts, at)) for label, at in found]
@@ -992,6 +1217,31 @@ def is_pe(data):
     return data[pe : pe + 4] == b"PE\0\0"
 
 
+MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce",  # thin, 32 bit, big-endian
+    b"\xfe\xed\xfa\xcf",  # thin, 64 bit, big-endian
+    b"\xce\xfa\xed\xfe",  # thin, 32 bit, little-endian
+    b"\xcf\xfa\xed\xfe",  # thin, 64 bit, little-endian
+    b"\xca\xfe\xba\xbe",  # fat, 32 bit
+    b"\xca\xfe\xba\xbf",  # fat, 64 bit
+    b"\xbe\xba\xfe\xca",  # fat, 32 bit, little-endian
+    b"\xbf\xba\xfe\xca",  # fat, 64 bit, little-endian
+)
+
+
+def is_binary(data):
+    """A binary, by its first bytes: ELF, Mach-O (thin or fat, 32 or 64 bit,
+    either byte order), PE (`is_pe`) or an `ar` archive. Check 3 searches a
+    binary for the ssh form's case (b) only; scripts/dist-local-check.py uses
+    the same test."""
+    return (
+        data[:4] == b"\x7fELF"
+        or data[:4] in MACHO_MAGICS
+        or is_pe(data)
+        or data[:8] == b"!<arch>\n"
+    )
+
+
 _checker = []
 
 
@@ -1049,7 +1299,30 @@ def archive_members(ck, data):
     return out
 
 
-def check_4d(rel, data, rep):
+def pe_copyright(rel, data, rep, banner_allowed):
+    """Check 4d's copyright string in a PE: the first match fails. With
+    `banner_allowed` (libexec/z3.exe of an archive kind) each match is judged
+    alone: one whose bytes are exactly Z3_BANNER is allowed and counted in a
+    note, and the first other one fails."""
+    if not banner_allowed:
+        at = find_copyright(data)
+        if at is not None:
+            rep.fail("4d", rel, f"PE: Microsoft copyright string at offset {at}")
+        return
+    bad = None
+    n = 0
+    for start, _end in find_copyrights(data):
+        if data.startswith(Z3_BANNER, start):
+            n += 1
+        elif bad is None:
+            bad = start
+    if bad is not None:
+        rep.fail("4d", rel, f"PE: Microsoft copyright string at offset {bad}")
+    if n:
+        rep.note("4d", rel, f"{n} Microsoft copyright {'match is' if n == 1 else 'matches are'} z3's own banner (allowed)")
+
+
+def check_4d(rel, data, rep, banner_allowed=False):
     ck = checker()
     low = rel.lower()
     archive = data[:8] == b"!<arch>\n"
@@ -1076,9 +1349,7 @@ def check_4d(rel, data, rep):
         if at is not None:
             rep.fail("4d", rel, f"Microsoft copyright string at offset {at}")
     if is_pe(data):
-        at = find_copyright(data)
-        if at is not None:
-            rep.fail("4d", rel, f"PE: Microsoft copyright string at offset {at}")
+        pe_copyright(rel, data, rep, banner_allowed)
         try:
             names = ck.pe_info(data)[3]
         except (ck.Bad, ValueError, struct.error):
@@ -1447,15 +1718,33 @@ def check_sdk_licence_copies(tree, entries, seen, rep):
             rep.fail("6", rel, "differs from the Open SDK's own copy")
 
 
+def allowance_notes(rel, allowed, rep):
+    """The notes of check 3's allowances in one file (counts, never a text)."""
+    n = allowed.get(IPV4_LABEL, 0)
+    if n:
+        rep.note("3", rel, f"{n} IPv4-form {'match is' if n == 1 else 'matches are'} z3's pinned version text (allowed)")
+    n = allowed.get(HOME_LABEL, 0)
+    if n:
+        rep.note(
+            "3",
+            rel,
+            f"{n} home-directory-path {'match is a file name' if n == 1 else 'matches are file names'} in llvm-mingw's build directory (allowed)",
+        )
+
+
 def scan(args):
     tree = os.path.abspath(args.tree)
     if not os.path.isdir(tree):
         raise Usage("--tree is not a directory")
+    if args.z3_version is not None and not whole(r"[0-9]+\.[0-9]+\.[0-9]+", args.z3_version):
+        raise Usage("--z3-version is not three numbers separated by dots")
+    if args.kind in ARCHIVE_KINDS and args.z3_version is None:
+        raise Usage(f"--z3-version is required for --kind {args.kind} (the pinned z3 version, dist/pins.toml)")
     patterns = read_manifest(args.manifest, "--manifest", args.kind)
-    external = read_hashes(args.external, "--external")
+    external = read_external(args.external, "--external", args.kind)
     open_sdk = read_hashes(args.open_sdk, "--open-sdk", dot_slash=True)
     open_links = read_symlinks(args.open_sdk_symlinks, "--open-sdk-symlinks")
-    licences = read_licences(args.licences, "--licences")
+    licences = read_licences(args.licences, "--licences", args.kind)
     zig_rt = False
     apple = None
     if args.apple_sdk:
@@ -1467,6 +1756,7 @@ def scan(args):
         rep.skipped["4c"] = "no --apple-sdk list"
     if args.kind != "light":
         rep.skipped["6a"] = "the kind is not light"
+    rep.note("3", None, BINARY_NOTE)
 
     for e in entries:
         rel = e.rel
@@ -1508,15 +1798,12 @@ def scan(args):
         if rule and not (passes_4b and rule in SDK_NAME_RULES):
             rep.fail("4a", rel, "a Microsoft or Apple name")
 
-        if e.kind == "link":
-            if rel in external:
-                rep.fail("3", rel, "listed in the external list but not a regular file")
-            if not passes_4b:
-                forms = string_forms(target.encode("utf-8", "surrogateescape"), ssh_exempt_path(rel))
-                for label, _off in forms:
-                    rep.fail("3", rel, f"symlink target text: {label}")
-        elif e.kind == "dir" and rel in external:
+        if e.kind != "file" and rel in external:
             rep.fail("3", rel, "listed in the external list but not a regular file")
+        if e.kind == "link" and not passes_4b:
+            forms = string_forms(target.encode("utf-8", "surrogateescape"), ssh_exempt_path(rel))
+            for label, _off in forms:
+                rep.fail("3", rel, f"symlink target text: {label}")
 
         if e.kind != "file":
             continue
@@ -1526,27 +1813,38 @@ def scan(args):
             rep.fail("3", rel, "the hash differs from the external list")
         if pinned is None and not passes_4b:
             exempt = ssh_exempt_path(rel)
+            binary = is_binary(data)
+            narrow, wide = z3_allowances(rel, args.kind, args.z3_version)
+            allowed = {}
             why = compressed_problem(data)
             if why:
                 rep.fail("3", rel, why)
-            for label, off in string_forms(data, exempt):
+            for label, off in string_forms(data, exempt, binary, narrow, allowed):
                 rep.fail("3", rel, f"{label} at offset {off}")
             for label, off in secret_forms(data):
                 rep.fail("5", rel, f"{label} at offset {off}")
             if is_pe(data):
-                for label, off in wide_forms(data, exempt):
+                for label, off in wide_forms(data, exempt, None, binary, wide, allowed):
                     rep.fail("3", rel, f"{label} at offset {off}")
                 for label, off in wide_forms(data, exempt, SECRETS):
                     rep.fail("5", rel, f"{label} at offset {off}")
+            allowance_notes(rel, allowed, rep)
         if apple is not None and not passes_4b and data and digest in apple:
             rep.fail("4c", rel, "the same bytes as a file of an Apple SDK")
         low = name.lower()
         if low.endswith((".lib", ".a")) or is_pe(data) or data[:8] in (b"!<arch>\n", b"!<thin>\n"):
-            check_4d(rel, data, rep)
+            check_4d(rel, data, rep, args.kind in ARCHIVE_KINDS and rel == WINDOWS_Z3)
         if data[:4] == b"\x7fELF":
             check_6b(rel, e.path, data, readelf, rep)
         if not zig_rt and rel.startswith(ZIG_RT_DIRS) and ZIG_RT_NAME.search(data):
             zig_rt = True
+
+    # A listed external path must be in the tree (a regular file, checked
+    # above): the list has one section per archive kind, so it is exact.
+    present = {e.rel for e in entries}
+    for rel in sorted(external, key=lambda r: r.encode("utf-8", "surrogateescape")):
+        if rel not in present:
+            rep.fail("3", rel, "listed in the external list but not in the tree")
 
     wanted, text_dir = archive_texts(args.kind, entries, zig_rt)
     seen = set()
@@ -1591,6 +1889,10 @@ def main(argv):
     ap.add_argument("--licences", required=True, help="the licence texts, relative to share/licenses/")
     ap.add_argument("--apple-sdk", help="sha256sum list of the files of an Apple SDK (only the hashes are used)")
     ap.add_argument("--readelf", help="the readelf to use (default: the one on PATH)")
+    ap.add_argument(
+        "--z3-version",
+        help="the pinned z3 version (N.N.N), required for the archive kinds: check 3 allows its version text in libexec/z3 and libexec/z3.exe",
+    )
     args = ap.parse_args(argv)
     try:
         return scan(args)

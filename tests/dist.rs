@@ -2136,6 +2136,21 @@ fn make_input(cmd: &str, out: &Path, rest: &[&str]) {
     assert_eq!(r.code, 0, "make_inputs.py {cmd}: {}", r.stderr);
 }
 
+/// `body` (lines, each ending in a newline) in each of the five sections of
+/// the lists of R7 (`--manifest`, `--external`, `--licences`): the scan uses
+/// the section of its kind only (FEAT-0347 R7b1).
+fn in_sections(body: &str) -> String {
+    let mut text = String::new();
+    for kind in ["linux", "windows", "macos", "light", "full"] {
+        text.push_str(&format!("[{kind}]\n{body}"));
+    }
+    text
+}
+
+/// The pinned z3 version that the tests give the scan (`--z3-version`): the
+/// `version` of [z3-4.8.16] in dist/pins.toml.
+const Z3_VERSION: &str = "4.8.16";
+
 fn manifest_text(patterns: &[&str]) -> String {
     let mut text = String::from("# the manifest of the dummy trees\n");
     for kind in ["linux", "windows", "macos", "light", "full"] {
@@ -2232,6 +2247,8 @@ struct Case {
     symlinks: String,
     licences: String,
     apple: Option<String>,
+    /// `--z3-version` (required for the archive kinds), or none.
+    z3_version: Option<String>,
 }
 
 impl Case {
@@ -2241,11 +2258,12 @@ impl Case {
             lists: fresh("scan-lists"),
             kind: "linux",
             manifest: manifest_text(&["README.txt", "bin/*", "lib/**", "libexec/**", "share/**"]),
-            external: String::new(),
+            external: in_sections(""),
             open_sdk: String::new(),
             symlinks: String::new(),
-            licences: "cirka/LICENSE\n".to_string(),
+            licences: in_sections("cirka/LICENSE\n"),
             apple: None,
+            z3_version: Some(Z3_VERSION.to_string()),
         };
         c.put("README.txt", b"a dummy tree\n");
         c.put("lib/cirkalang/core/Prelude.cirka", b"module Prelude\n");
@@ -2355,6 +2373,10 @@ impl Case {
             args.push("--apple-sdk".into());
             args.push(write("apple-sdk", a));
         }
+        if let Some(v) = &self.z3_version {
+            args.push("--z3-version".into());
+            args.push(v.clone());
+        }
         for (opt, value) in replace {
             let at = args.iter().position(|a| a.as_str() == *opt).unwrap();
             args[at + 1] = value.to_string();
@@ -2456,7 +2478,7 @@ fn scan_passes_a_correct_tree() {
     );
     let pinned = b"pinned bytes\n";
     c.put("libexec/llvm/bin/tool", pinned);
-    c.external = format!("{}  libexec/llvm/bin/tool\n", sha256(pinned));
+    c.external = in_sections(&format!("{}  libexec/llvm/bin/tool\n", sha256(pinned)));
     c.apple = Some(format!("{}  ./some/apple/file.h\n", sha256(b"apple")));
     let out = c.run();
     assert_scan_passes(&out);
@@ -3076,7 +3098,7 @@ fn make_forbidden(name: &str, c: &mut Case) {
             c.put("share/examples/apple.h", b"apple header\n");
         }
         "unlisted file" => c.put("other/x.txt", b"x"),
-        "missing licence" => c.licences = "cirka/LICENSE\ncirka/NOTICE\n".to_string(),
+        "missing licence" => c.licences = in_sections("cirka/LICENSE\ncirka/NOTICE\n"),
         "glibc 2.36" => c.elf("bin/cirka", &["GLIBC_2.36"]),
         "vcruntime import" => c.pe("bin/cirka.exe", &["KERNEL32.dll", "VCRUNTIME140.dll"]),
         "escaping symlink" => c.symlink("lib/bad", "../../outside"),
@@ -3295,7 +3317,7 @@ fn scan_checks_the_pinned_files_for_microsoft_code_and_elf_floors() {
     let bytes = std::fs::read(c0.path("lib/pinned.lib")).unwrap();
     let mut c = Case::new();
     c.put("lib/pinned.lib", &bytes);
-    c.external = format!("{}  lib/pinned.lib\n", sha256(&bytes));
+    c.external = in_sections(&format!("{}  lib/pinned.lib\n", sha256(&bytes)));
     assert_scan_fails(&c.run(), "4d", "lib/pinned.lib");
 
     let c1 = Case::new();
@@ -3303,7 +3325,7 @@ fn scan_checks_the_pinned_files_for_microsoft_code_and_elf_floors() {
     let elf = std::fs::read(c1.path("lib/pinned.so")).unwrap();
     let mut c = Case::new();
     c.put("lib/pinned.so", &elf);
-    c.external = format!("{}  lib/pinned.so\n", sha256(&elf));
+    c.external = in_sections(&format!("{}  lib/pinned.so\n", sha256(&elf)));
     let out = c.run();
     assert_scan_fails(&out, "6b", "lib/pinned.so");
     assert!(
@@ -3723,14 +3745,12 @@ fn scan_checks_a_pinned_external_file_by_hash_only() {
     let spaced = "lib/cirka/x/a name.txt";
     c.put("lib/cirka/x/pinned.txt", body.as_bytes());
     c.put(spaced, body.as_bytes());
-    c.external = format!(
-        "{h}  lib/cirka/x/pinned.txt\n{h}  {spaced}\n{o}  lib/cirka/x/absent.txt\n",
+    c.external = in_sections(&format!(
+        "{h}  lib/cirka/x/pinned.txt\n{h}  {spaced}\n",
         h = sha256(body.as_bytes()),
-        o = sha256(b"other")
-    );
+    ));
     // With the right hash a home directory path of a CI runner and an
-    // IPv4-looking version do not fail; a listed path that is absent does not
-    // either (one list covers several archives).
+    // IPv4-looking version do not fail.
     assert_scan_passes(&c.run());
     // One byte changed: it fails by the hash and only by the hash.
     let mut changed = body.clone().into_bytes();
@@ -3742,7 +3762,7 @@ fn scan_checks_a_pinned_external_file_by_hash_only() {
     assert_eq!(fails.len(), 1, "{}", out.stdout);
     assert!(fails[0].contains("hash differs"), "{}", fails[0]);
     // Not listed, the same file is string-checked like ours.
-    c.external = String::new();
+    c.external = in_sections("");
     c.put("lib/cirka/x/pinned.txt", body.as_bytes());
     let out = c.run();
     assert_scan_fails(&out, "3", "lib/cirka/x/pinned.txt");
@@ -3750,7 +3770,7 @@ fn scan_checks_a_pinned_external_file_by_hash_only() {
     // A listed path that is not a regular file fails.
     let mut c = Case::new();
     c.symlink("lib/link", "../README.txt");
-    c.external = format!("{}  lib/link\n", sha256(b"x"));
+    c.external = in_sections(&format!("{}  lib/link\n", sha256(b"x")));
     assert_scan_fails(&c.run(), "3", "lib/link");
 }
 
@@ -3953,8 +3973,11 @@ fn scan_exits_2_for_usage_and_input_errors() {
     // Malformed lists.
     let mut bad = Vec::new();
     let mut c = Case::new();
-    c.external = "not a hash\n".to_string();
+    c.external = in_sections("not a hash\n");
     bad.push(("an external list that is not sha256sum's", c));
+    let mut c = Case::new();
+    c.external = "[windows]\n".to_string();
+    bad.push(("an external list without the section of the kind", c));
     let mut c = Case::new();
     c.open_sdk = format!("{}  usr/x.h\n", sha256(b"x"));
     bad.push(("an Open SDK list without ./", c));
@@ -3962,10 +3985,13 @@ fn scan_exits_2_for_usage_and_input_errors() {
     c.symlinks = "./a-link without an arrow\n".to_string();
     bad.push(("a symlink list without an arrow", c));
     let mut c = Case::new();
-    c.licences = "# nothing\n".to_string();
+    c.licences = in_sections("# nothing\n");
     bad.push(("an empty licence list", c));
     let mut c = Case::new();
-    c.licences = "../outside\n".to_string();
+    c.licences = "cirka/LICENSE\n".to_string();
+    bad.push(("a licence list without sections", c));
+    let mut c = Case::new();
+    c.licences = in_sections("../outside\n");
     bad.push(("a licence path that leaves share/licenses", c));
     let mut c = Case::new();
     c.manifest = "[windows]\nbin/*\n".to_string();
@@ -4232,7 +4258,7 @@ fn scan_refuses_compressed_files_whose_content_it_cannot_read() {
     // A pinned file is checked by hash only: the ELF passes check 3.
     let mut c = Case::new();
     c.put("bin/packed", &packed);
-    c.external = format!("{}  bin/packed\n", sha256(&packed));
+    c.external = in_sections(&format!("{}  bin/packed\n", sha256(&packed)));
     assert!(!c.run().stdout.lines().any(|l| l.starts_with("FAIL 3 ")),);
 }
 
@@ -4525,6 +4551,549 @@ fn scan_finds_the_short_forms_of_the_microsoft_copyright_in_a_pe() {
     assert_scan_passes(&c.run());
 }
 
+// ---- FEAT-0347 R7b1: binaries, the sections of the lists and the z3 allowances ----
+
+/// The line of the report that names the rule for binaries (check 3).
+const BINARY_NOTE: &str =
+    "note 3: binaries (ELF, Mach-O, PE, ar) are searched for the ssh form's case (b) only";
+
+/// A case-(a) shape of the ssh form as our binaries hold it (an Objective-C type
+/// encoding) and a case-(c) shape, between zero bytes, built from pieces.
+fn binary_ssh_shapes() -> Vec<u8> {
+    let a = ["v24", "0:8", "16"].join("@");
+    let c = ["deploy", "mac"].join("@");
+    format!("\0{a}\0 {c} \0").into_bytes()
+}
+
+/// A binary of one kind that check 3 knows by its first bytes at `rel`, with
+/// `tail` at its end: `elf` and `pe` from the helper, the Mach-O magics (thin in
+/// both byte orders, fat), and an `ar` archive whose one member is `tail`.
+fn put_binary(c: &Case, kind: &str, rel: &str, tail: &[u8]) {
+    let mut bytes: Vec<u8> = match kind {
+        "elf" => {
+            c.elf(rel, &["GLIBC_2.2.5"]);
+            std::fs::read(c.path(rel)).unwrap()
+        }
+        "pe" => {
+            c.pe(rel, &["KERNEL32.dll"]);
+            std::fs::read(c.path(rel)).unwrap()
+        }
+        "macho-be" => [vec![0xfe, 0xed, 0xfa, 0xcf], vec![0u8; 28]].concat(),
+        "macho-le" => [vec![0xcf, 0xfa, 0xed, 0xfe], vec![0u8; 28]].concat(),
+        "macho-fat" => [vec![0xca, 0xfe, 0xba, 0xbe], vec![0u8; 28]].concat(),
+        "ar" => {
+            c.put(rel, &ar_raw(&[("x.o", tail)]));
+            return;
+        }
+        other => panic!("no binary kind {other}"),
+    };
+    bytes.extend_from_slice(tail);
+    c.put(rel, &bytes);
+}
+
+/// A PE from the helper that imports `dlls`, with `tail` at its end.
+fn put_pe(c: &Case, rel: &str, dlls: &[&str], tail: &[u8]) {
+    c.pe(rel, dlls);
+    let mut pe = std::fs::read(c.path(rel)).unwrap();
+    pe.extend_from_slice(tail);
+    c.put(rel, &pe);
+}
+
+/// `text` as UTF-16LE between two zero code units.
+fn wide_between_zeros(text: &str) -> Vec<u8> {
+    [vec![0u8, 0], utf16le(text), vec![0u8, 0]].concat()
+}
+
+#[test]
+fn scan_searches_binaries_for_the_ssh_forms_case_b_only() {
+    for kind in ["elf", "macho-be", "macho-le", "macho-fat", "pe", "ar"] {
+        // Cases (a) and (c) in a binary pass, and the report names the rule.
+        let c = Case::new();
+        put_binary(&c, kind, "bin/tool", &binary_ssh_shapes());
+        let out = c.run();
+        assert_scan_passes(&out);
+        assert!(
+            out.stdout.lines().any(|l| l == BINARY_NOTE),
+            "{kind}:\n{}",
+            out.stdout
+        );
+        // Case (b) fails, with the label of the ssh form.
+        let c = Case::new();
+        let b = format!("\0{}\0", ssh_form_without_a_dot());
+        put_binary(&c, kind, "bin/tool", b.as_bytes());
+        let out = c.run();
+        assert_scan_fails(&out, "3", "bin/tool");
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 3 bin/tool: ssh user@host form at offset ")),
+            "{kind}:\n{}",
+            out.stdout
+        );
+        assert!(
+            out.stdout.lines().any(|l| l == BINARY_NOTE),
+            "{kind}:\n{}",
+            out.stdout
+        );
+        // The other forms still apply: a home directory path fails.
+        let c = Case::new();
+        let h = format!("\0{}\0", home_path());
+        put_binary(&c, kind, "bin/tool", h.as_bytes());
+        assert_scan_fails(&c.run(), "3", "bin/tool");
+    }
+    // The same shapes in a text file fail: it keeps all three cases.
+    let c = Case::new();
+    c.put("lib/notes.txt", &binary_ssh_shapes());
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/notes.txt");
+    assert!(
+        out.stdout
+            .contains("FAIL 3 lib/notes.txt: ssh user@host form at offset "),
+        "{}",
+        out.stdout
+    );
+    // The UTF-16LE strings of a PE: case (a) passes, case (b) fails.
+    let c = Case::new();
+    let a = ["v24", "0:8", "16"].join("@");
+    put_binary(&c, "pe", "bin/tool.exe", &wide_between_zeros(&a));
+    assert_scan_passes(&c.run());
+    let c = Case::new();
+    put_binary(
+        &c,
+        "pe",
+        "bin/tool.exe",
+        &wide_between_zeros(&ssh_form_without_a_dot()),
+    );
+    let out = c.run();
+    assert_scan_fails(&out, "3", "bin/tool.exe");
+    assert!(
+        out.stdout
+            .contains("FAIL 3 bin/tool.exe: ssh user@host form (UTF-16LE) at offset "),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn scan_uses_only_the_section_of_its_kind_in_the_external_list() {
+    let body = format!("built in {}\n", home_path());
+    let h = sha256(body.as_bytes());
+    // A section of another kind is not used: linux reads the file as ours.
+    let mut c = Case::new();
+    c.put("libexec/llvm/bin/clang", body.as_bytes());
+    c.external = format!("[linux]\n[windows]\n{h}  libexec/llvm/bin/clang\n[macos]\n");
+    assert_scan_fails(&c.run(), "3", "libexec/llvm/bin/clang");
+    c.kind = "windows";
+    assert_scan_passes(&c.run());
+    // One path with two hashes in two sections: each kind with its own file.
+    let other = format!("built for macOS in {}\n", home_path());
+    let mut c = Case::new();
+    c.external = format!(
+        "[linux]\n{h}  libexec/llvm/bin/clang\n[windows]\n[macos]\n{}  libexec/llvm/bin/clang\n",
+        sha256(other.as_bytes())
+    );
+    c.put("libexec/llvm/bin/clang", body.as_bytes());
+    assert_scan_passes(&c.run());
+    c.kind = "macos";
+    let out = c.run();
+    assert_scan_fails(&out, "3", "libexec/llvm/bin/clang");
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "FAIL 3 libexec/llvm/bin/clang: the hash differs from the external list"),
+        "{}",
+        out.stdout
+    );
+    c.put("libexec/llvm/bin/clang", other.as_bytes());
+    assert_scan_passes(&c.run());
+    // A listed path that is missing, a link or a directory fails, named.
+    let mut c = Case::new();
+    c.external = in_sections(&format!("{h}  lib/absent.so\n"));
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/absent.so");
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "FAIL 3 lib/absent.so: listed in the external list but not in the tree"),
+        "{}",
+        out.stdout
+    );
+    let mut c = Case::new();
+    c.symlink("lib/link.so", "../README.txt");
+    c.external = in_sections(&format!("{h}  lib/link.so\n"));
+    let out = c.run();
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "FAIL 3 lib/link.so: listed in the external list but not a regular file"),
+        "{}",
+        out.stdout
+    );
+    assert_scan_fails(&out, "3", "lib/link.so");
+    let mut c = Case::new();
+    c.put("lib/adir/x.txt", b"x\n");
+    c.external = in_sections(&format!("{h}  lib/adir\n"));
+    let out = c.run();
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "FAIL 3 lib/adir: listed in the external list but not a regular file"),
+        "{}",
+        out.stdout
+    );
+    assert_scan_fails(&out, "3", "lib/adir");
+    // Usage errors (exit 2): no section for the kind, a line before the first
+    // section, an unknown section, a section given twice, a path listed twice
+    // in one section.
+    for (name, text) in [
+        (
+            "no section for the kind",
+            "[windows]\n[macos]\n".to_string(),
+        ),
+        (
+            "a line before the first section",
+            format!("{h}  lib/x\n[linux]\n"),
+        ),
+        ("an unknown section", "[linux]\n[bsd]\n".to_string()),
+        ("a section given twice", "[linux]\n[linux]\n".to_string()),
+        (
+            "a path listed twice",
+            format!("[linux]\n{h}  lib/x\n{h}  lib/x\n"),
+        ),
+    ] {
+        let mut c = Case::new();
+        c.external = text;
+        let out = c.run();
+        assert_eq!(out.code, 2, "{name}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{name}: {}", out.stdout);
+        assert!(
+            out.stderr.starts_with("dist-scan: --external"),
+            "{name}: {}",
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn scan_uses_only_the_section_of_its_kind_in_the_licence_list() {
+    let mut c = Case::new();
+    c.licences =
+        "[linux]\ncirka/LICENSE\n[windows]\ncirka/NOTICE\n[macos]\ncirka/LICENSE\n".to_string();
+    assert_scan_passes(&c.run());
+    c.kind = "windows";
+    let out = c.run();
+    assert_scan_fails(&out, "6", "share/licenses/cirka/NOTICE");
+    assert_eq!(six_lines(&out).len(), 1, "{}", out.stdout);
+    c.kind = "macos";
+    assert_scan_passes(&c.run());
+    // No section for the kind, and an empty section of an archive kind, are
+    // exit 2; a section of light (or full) may be empty.
+    let mut c = Case::new();
+    c.light();
+    c.licences = "[linux]\ncirka/LICENSE\n".to_string();
+    let out = c.run();
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr
+            .contains("--licences has no section for --kind light"),
+        "{}",
+        out.stderr
+    );
+    c.licences = "[linux]\ncirka/LICENSE\n[light]\n".to_string();
+    assert_scan_passes(&c.run());
+    let mut c = Case::new();
+    c.licences = "[linux]\ncirka/LICENSE\n[windows]\n".to_string();
+    let out = c.run();
+    assert_eq!(out.code, 2, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr
+            .contains("the section [windows] lists no licence text"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The pinned z3 version followed by `.0` (z3's version text) or by another
+/// last number, built at run time: our pre-push scan stops on four
+/// dot-separated numbers in the lines we add.
+fn z3_version_text(version: &str, last: &str) -> String {
+    [version, last].join(".")
+}
+
+/// z3's texts, which check 6 asks for when libexec/ holds a z3 (and the patch
+/// note with libexec/z3.exe only).
+fn z3_texts(c: &Case, exe: bool) {
+    c.put("share/licenses/z3/LICENSE.txt", b"z3's licence\n");
+    if exe {
+        c.put("share/licenses/z3/PATCHES.txt", b"the replacements\n");
+    }
+}
+
+fn assert_note(out: &Out, line: &str) {
+    assert!(
+        out.stdout.lines().any(|l| l == line),
+        "no `{line}` in:\n{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn scan_allows_the_pinned_z3_version_text_in_the_z3_binaries_only() {
+    let text = z3_version_text(Z3_VERSION, "0");
+    let twice = format!("\0Z3 version {text}\0{text}\0");
+    // libexec/z3 with the text twice (the two slices of the universal z3) passes;
+    // the note counts the matches and never holds the text.
+    let c = Case::new();
+    z3_texts(&c, false);
+    put_binary(&c, "elf", "libexec/z3", twice.as_bytes());
+    let out = c.run();
+    assert_scan_passes(&out);
+    assert_note(
+        &out,
+        "note 3 libexec/z3: 2 IPv4-form matches are z3's pinned version text (allowed)",
+    );
+    assert!(!out.stdout.contains(&text), "{}", out.stdout);
+    // Another IPv4-form text beside it fails, once, naming the file.
+    let c = Case::new();
+    z3_texts(&c, false);
+    put_binary(
+        &c,
+        "elf",
+        "libexec/z3",
+        format!("{twice}{}\0", ipv4()).as_bytes(),
+    );
+    let out = c.run();
+    assert_scan_fails(&out, "3", "libexec/z3");
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", out.stdout);
+    assert!(
+        fails[0].starts_with("FAIL 3 libexec/z3: IPv4 address at offset "),
+        "{}",
+        fails[0]
+    );
+    // The same text in another file fails.
+    let c = Case::new();
+    put_binary(&c, "elf", "bin/tool", twice.as_bytes());
+    assert_scan_fails(&c.run(), "3", "bin/tool");
+    // With another pinned version (--z3-version), the text fails.
+    let mut c = Case::new();
+    z3_texts(&c, false);
+    put_binary(&c, "elf", "libexec/z3", twice.as_bytes());
+    c.z3_version = Some("4.8.17".to_string());
+    assert_scan_fails(&c.run(), "3", "libexec/z3");
+    // A text that differs in one number fails.
+    let c = Case::new();
+    z3_texts(&c, false);
+    let near = format!("\0{}\0", z3_version_text(Z3_VERSION, "1"));
+    put_binary(&c, "elf", "libexec/z3", near.as_bytes());
+    assert_scan_fails(&c.run(), "3", "libexec/z3");
+    // libexec/z3.exe: the text as UTF-16LE in a PE passes.
+    let mut c = Case::new();
+    c.kind = "windows";
+    z3_texts(&c, true);
+    put_binary(&c, "pe", "libexec/z3.exe", &wide_between_zeros(&text));
+    let out = c.run();
+    assert_scan_passes(&out);
+    assert_note(
+        &out,
+        "note 3 libexec/z3.exe: 1 IPv4-form match is z3's pinned version text (allowed)",
+    );
+    // A missing or malformed --z3-version is exit 2 for an archive kind ...
+    for v in [None, Some("4.8"), Some(text.as_str()), Some("a.b.c")] {
+        let mut c = Case::new();
+        c.z3_version = v.map(str::to_string);
+        let out = c.run();
+        assert_eq!(out.code, 2, "{v:?}: {}{}", out.stdout, out.stderr);
+        assert!(out.stdout.is_empty(), "{v:?}: {}", out.stdout);
+        assert!(
+            out.stderr.starts_with("dist-scan: --z3-version "),
+            "{v:?}: {}",
+            out.stderr
+        );
+    }
+    // ... and not needed for an image kind.
+    let mut c = Case::new();
+    c.light();
+    c.z3_version = None;
+    assert_scan_passes(&c.run());
+}
+
+/// z3's shell banner (src/shell/main.cpp line 78 of the pinned source) with the
+/// given second year and opening, built from pieces as the scan builds it.
+fn z3_banner(year: &str, open: &str) -> String {
+    [
+        open,
+        " Copyright 2006-",
+        year,
+        " ",
+        "Micro",
+        "soft",
+        " Corp.",
+    ]
+    .concat()
+}
+
+#[test]
+fn scan_allows_z3s_own_banner_in_libexec_z3_exe_only() {
+    let banner = z3_banner("2016", "(C)");
+    let with = |text: &str| format!("\0]. {text}\n\0").into_bytes();
+    // The banner in libexec/z3.exe passes check 4d, and the note says so.
+    let mut c = Case::new();
+    c.kind = "windows";
+    z3_texts(&c, true);
+    put_pe(&c, "libexec/z3.exe", &["KERNEL32.dll"], &with(&banner));
+    let out = c.run();
+    assert_scan_passes(&out);
+    assert_note(
+        &out,
+        "note 4d libexec/z3.exe: 1 Microsoft copyright match is z3's own banner (allowed)",
+    );
+    assert!(!out.stdout.contains("Copyright"), "{}", out.stdout);
+    // A second, different copyright string fails, once.
+    let mut c = Case::new();
+    c.kind = "windows";
+    z3_texts(&c, true);
+    let tail = [with(&banner), with(&ms_copyright())].concat();
+    put_pe(&c, "libexec/z3.exe", &["KERNEL32.dll"], &tail);
+    let out = c.run();
+    assert_scan_fails(&out, "4d", "libexec/z3.exe");
+    assert_eq!(fail_lines(&out).len(), 1, "{}", out.stdout);
+    // The banner in another PE fails.
+    let mut c = Case::new();
+    c.kind = "windows";
+    put_pe(&c, "bin/tool.exe", &["KERNEL32.dll"], &with(&banner));
+    assert_scan_fails(&c.run(), "4d", "bin/tool.exe");
+    // A banner that differs in one character fails; so does the banner as
+    // UTF-16LE (the allowance is for the exact ASCII bytes).
+    for tail in [
+        with(&z3_banner("2017", "(C)")),
+        with(&z3_banner("2016", "(c)")),
+        wide_between_zeros(&banner),
+    ] {
+        let mut c = Case::new();
+        c.kind = "windows";
+        z3_texts(&c, true);
+        put_pe(&c, "libexec/z3.exe", &["KERNEL32.dll"], &tail);
+        let out = c.run();
+        assert_scan_fails(&out, "4d", "libexec/z3.exe");
+        assert!(!out.stdout.contains("Copyright"), "{}", out.stdout);
+    }
+    // The rest of 4d still applies: an import of VCRUNTIME140.dll fails.
+    let mut c = Case::new();
+    c.kind = "windows";
+    z3_texts(&c, true);
+    put_pe(
+        &c,
+        "libexec/z3.exe",
+        &["KERNEL32.dll", "VCRUNTIME140.dll"],
+        &with(&banner),
+    );
+    let out = c.run();
+    assert_scan_fails(&out, "4d", "libexec/z3.exe");
+    assert!(
+        out.stdout
+            .lines()
+            .any(|l| l == "FAIL 4d libexec/z3.exe: PE imports VCRUNTIME*"),
+        "{}",
+        out.stdout
+    );
+}
+
+/// The directory of the assertion strings of llvm-mingw's static libc++abi (the
+/// upstream CI's work directory under the home of `user`), built from pieces.
+fn llvm_mingw_src(user: &str) -> String {
+    [
+        "",
+        "home",
+        user,
+        "work",
+        "llvm-mingw",
+        "llvm-mingw",
+        "llvm-project",
+        "libcxxabi",
+        "src",
+        "",
+    ]
+    .join("/")
+}
+
+/// C strings `<dir><name>` between zero bytes.
+fn c_strings(dir: &str, names: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for n in names {
+        out.extend_from_slice(format!("\0{dir}{n}\0").as_bytes());
+    }
+    out
+}
+
+/// A Windows tree with z3's texts and libexec/z3.exe holding `tail`.
+fn z3_exe_case(tail: &[u8]) -> Case {
+    let mut c = Case::new();
+    c.kind = "windows";
+    z3_texts(&c, true);
+    put_pe(&c, "libexec/z3.exe", &["KERNEL32.dll"], tail);
+    c
+}
+
+#[test]
+fn scan_allows_file_names_in_llvm_mingws_build_directory_in_libexec_z3_exe_only() {
+    let src = llvm_mingw_src("runner");
+    let two = c_strings(&src, &["cxa_demangle.cpp", "private_typeinfo.cpp"]);
+    // Two such strings in libexec/z3.exe pass, and the note counts them.
+    let out = z3_exe_case(&two).run();
+    assert_scan_passes(&out);
+    assert_never_printed(&out);
+    assert_note(
+        &out,
+        "note 3 libexec/z3.exe: 2 home-directory-path matches are file names in llvm-mingw's build directory (allowed)",
+    );
+    // A third string under another home directory fails, once, naming the file.
+    let third = [two.clone(), format!("\0{}\0", home_path()).into_bytes()].concat();
+    let out = z3_exe_case(&third).run();
+    assert_scan_fails(&out, "3", "libexec/z3.exe");
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", out.stdout);
+    assert!(
+        fails[0].starts_with("FAIL 3 libexec/z3.exe: home directory path at offset "),
+        "{}",
+        fails[0]
+    );
+    // The same strings in another PE fail.
+    let mut c = Case::new();
+    c.kind = "windows";
+    put_pe(&c, "bin/tool.exe", &["KERNEL32.dll"], &two);
+    assert_scan_fails(&c.run(), "3", "bin/tool.exe");
+    // Another user name, a deeper path after either directory, and a name with
+    // `..` fail.
+    let demangle = format!("{src}demangle/");
+    for tail in [
+        c_strings(&llvm_mingw_src("runnerx"), &["cxa_demangle.cpp"]),
+        c_strings(&src, &["x/y.cpp"]),
+        c_strings(&demangle, &["sub/x.h"]),
+        c_strings(&src, &["../x.cpp"]),
+        c_strings(&src, &["a..b.cpp"]),
+        c_strings(&src, &[".."]),
+    ] {
+        let out = z3_exe_case(&tail).run();
+        assert_scan_fails(&out, "3", "libexec/z3.exe");
+    }
+    // Both directories, with one name each, pass in the same file.
+    let both = c_strings(&src, &["cxa_demangle.cpp", "demangle/Utility.h"]);
+    let out = z3_exe_case(&both).run();
+    assert_scan_passes(&out);
+    assert_never_printed(&out);
+    // The directory as UTF-16LE gets no allowance.
+    let wide = wide_between_zeros(&format!("{src}cxa_demangle.cpp"));
+    let out = z3_exe_case(&wide).run();
+    assert_scan_fails(&out, "3", "libexec/z3.exe");
+    assert!(
+        out.stdout
+            .contains("FAIL 3 libexec/z3.exe: home directory path (UTF-16LE) at offset "),
+        "{}",
+        out.stdout
+    );
+}
+
 #[test]
 fn the_cross_artifact_checker_still_passes_its_self_test() {
     // scripts/dist-scan.py loads scripts/check-cross-artifacts.py by path for
@@ -4549,6 +5118,7 @@ fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
         "scripts/dist-scan.py",
         "scripts/dist-archive.py",
         "scripts/dist-archive.sh",
+        "scripts/dist-scan-archives.sh",
         "dist/llvm-tools.txt",
         "tests/dist.rs",
         "tests/dist/make_inputs.py",
@@ -7767,6 +8337,127 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
     let o = check_text(&read(RELEASE));
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     assert!(read(".github/workflows/ci.yml").contains("--allow-stand-ins"));
+}
+
+// ---- FEAT-0347 R7b1: the pinned z3 version and the sections of the stand-in lists ----
+
+/// dist/pins.toml with the `version` of [z3-4.8.16-source] set to `version`.
+fn pins_with_source_version(version: &str) -> String {
+    let pins = read("dist/pins.toml");
+    let from = format!("[z3-4.8.16-source]\nversion = \"{Z3_VERSION}\"");
+    assert_eq!(pins.matches(&from).count(), 1, "dist/pins.toml: {from}");
+    pins.replace(
+        &from,
+        &format!("[z3-4.8.16-source]\nversion = \"{version}\""),
+    )
+}
+
+#[test]
+fn scan_archives_gives_each_scan_the_pinned_z3_version() {
+    let c = ScanCase::new("scan-z3-version", &R7_LISTS);
+    let o = c.run("linux:pass,windows:pass,macos:pass", &[]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let calls = c.call_lines();
+    assert_eq!(
+        calls
+            .matches(&format!(" --z3-version {Z3_VERSION}\n"))
+            .count(),
+        3,
+        "{calls}"
+    );
+    let lists = c.log_file("scan-lists.log").unwrap();
+    assert!(
+        lists.contains(&format!("the pinned z3 version is {Z3_VERSION} ")),
+        "{lists}"
+    );
+    // Two groups that differ, a version that is not N.N.N, and a missing pins
+    // file: exit 2 before any scan, with the reason.
+    for (why, version, reason) in [
+        (
+            "the groups differ",
+            Some("4.8.17"),
+            "the versions of [z3-4.8.16] and [z3-4.8.16-source] differ",
+        ),
+        (
+            "not three numbers",
+            Some("4.8"),
+            "[z3-4.8.16-source] has no version of three numbers",
+        ),
+        (
+            "no pins file",
+            None,
+            "the pins file cannot be read: FileNotFoundError",
+        ),
+    ] {
+        let c = ScanCase::new("scan-z3-pins", &R7_LISTS);
+        let pins = c.dir.join("pins.toml");
+        if let Some(v) = version {
+            std::fs::write(&pins, pins_with_source_version(v)).unwrap();
+        }
+        let opt = format!("--pins '{}'", pins.display());
+        let o = c.run("linux:pass,windows:pass,macos:pass", &[opt.as_str()]);
+        assert_eq!(o.code, 2, "{why}: {}{}", o.stdout, o.stderr);
+        assert!(c.calls().is_empty(), "{why}");
+        assert!(o.stderr.contains(reason), "{why}: {}", o.stderr);
+        assert!(
+            o.stderr
+                .contains("dist-scan-archives: the pinned z3 version cannot be read from "),
+            "{why}: {}",
+            o.stderr
+        );
+    }
+}
+
+#[test]
+fn scan_archives_makes_stand_in_lists_with_the_one_section_of_the_kind() {
+    let c = ScanCase::new("scan-standin-sections", &[]);
+    let seen = c.dir.join("lists-seen");
+    let o = c.run_env(
+        "linux:pass,windows:pass,macos:pass",
+        &["--allow-stand-ins"],
+        &[("FAKE_SCAN_LISTS", seen.to_str().unwrap())],
+    );
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    // One line per list and kind: `KIND OPTION` and the lines joined by `|`. The
+    // fake archives hold no licence text, so that list has the line that fails
+    // check 6 on purpose.
+    let mut want = String::new();
+    for k in SCAN_KINDS {
+        want.push_str(&format!("{k} --manifest [{k}]|bin/tool.txt\n"));
+        want.push_str(&format!("{k} --external [{k}]\n"));
+        want.push_str(&format!(
+            "{k} --licences [{k}]|no-licence-texts-in-the-tree\n"
+        ));
+    }
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), want);
+}
+
+#[test]
+fn scan_archives_reads_the_z3_version_of_the_two_pinned_z3_groups() {
+    // The groups that the script reads are those of the z3 zips (Z3_GROUP of
+    // dist-archive.py) and of the Windows z3's source; both are in the pins,
+    // with the version the tests give the scan.
+    let sh = read("scripts/dist-scan-archives.sh");
+    assert!(
+        sh.contains("GROUPS = (\"z3-4.8.16\", \"z3-4.8.16-source\")"),
+        "scripts/dist-scan-archives.sh: the groups"
+    );
+    assert!(
+        sh.contains("--licences \"$licences\" --z3-version \"$z3_version\""),
+        "scripts/dist-scan-archives.sh: the scan's --z3-version"
+    );
+    assert!(read("scripts/dist-archive.py").contains("\nZ3_GROUP = \"z3-4.8.16\"\n"));
+    let pins = read("dist/pins.toml");
+    for group in ["z3-4.8.16", "z3-4.8.16-source"] {
+        let head = format!("[{group}]");
+        assert_eq!(
+            pins.lines().filter(|l| *l == head).count(),
+            1,
+            "dist/pins.toml: {head}"
+        );
+        let with = format!("{head}\nversion = \"{Z3_VERSION}\"\n");
+        assert!(pins.contains(&with), "dist/pins.toml: {with}");
+    }
 }
 
 // ---- scripts/ci-z3.py (FEAT-0347, unit R6b) ----

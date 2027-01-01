@@ -13,7 +13,9 @@
 
 The fake scan takes the verdict of each kind from FAKE_SCAN (for example
 `linux:pass,windows:fail,macos:crash`), appends the name of the kind and its
-arguments to the file FAKE_SCAN_CALLS, and behaves as the real scan does for the
+arguments to the file FAKE_SCAN_CALLS (and, when FAKE_SCAN_LISTS is set, one line
+`KIND OPTION LINE...` per list of --manifest, --external and --licences to that
+file, with the list's lines joined by `|`), and behaves as the real scan does for the
 four cases: `pass` (exit 0), `fail` (a finding, exit 1), `crash` (a traceback, exit 1)
 and `two` (an input error, exit 2). `nosummary` exits 0 without the summary line and
 `badsummary` exits 1 with the summary line of `0 failures`.
@@ -38,6 +40,12 @@ import sys
 kind = sys.argv[sys.argv.index("--kind") + 1]
 with open(os.environ["FAKE_SCAN_CALLS"], "a") as f:
     f.write(kind + " " + " ".join(sys.argv[1:]) + "\\n")
+if os.environ.get("FAKE_SCAN_LISTS"):
+    with open(os.environ["FAKE_SCAN_LISTS"], "a") as f:
+        for opt in ("--manifest", "--external", "--licences"):
+            with open(sys.argv[sys.argv.index(opt) + 1]) as g:
+                lines = g.read().splitlines()
+            f.write(kind + " " + opt + " " + "|".join(lines) + "\\n")
 plan = dict(x.split(":") for x in os.environ["FAKE_SCAN"].split(","))
 what = plan[kind]
 if what == "pass":

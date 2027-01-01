@@ -5,11 +5,17 @@
 # scripts/dist-scan.py on each. The `dist` job of ci.yml calls this script, and so
 # will release.yml's `scan` job (R8).
 #
-#   scripts/dist-scan-archives.sh [--allow-stand-ins] [--lists DIR] ARCHIVES LOGS VERSION
+#   scripts/dist-scan-archives.sh [--allow-stand-ins] [--lists DIR] [--pins FILE] ARCHIVES LOGS VERSION
 #
 # ARCHIVES is the directory of the archives, LOGS the directory that gets the
 # output, and VERSION is N.N.N or N.N.N-dev. --lists is the directory of the lists
-# (default: dist/ of this checkout).
+# (default: dist/ of this checkout). --pins is the pins file (default:
+# dist/pins.toml of this checkout): the scan gets the pinned z3 version from it
+# (`--z3-version`; check 3 allows z3's version text in the z3 binaries), the
+# `version` of [z3-4.8.16] (the group of the z3 zips, Z3_GROUP of
+# scripts/dist-archive.py) and of [z3-4.8.16-source] (the Windows z3, built from
+# source), read with Python's tomllib. The two must be equal and N.N.N, or the
+# script stops with exit 2 before any scan.
 #
 # All three kinds are scanned every time, whatever the first one said: a scan that
 # finds a failure does not stop the others (this script does not run with -e, which
@@ -31,10 +37,12 @@
 # are always read).
 #   all three present          strict mode
 #   none present               an error, unless --allow-stand-ins: then stand-in mode,
-#                              with lists made from the unpacked tree (check 1 passes by
-#                              construction, the pinned LLVM files are read as ours, the
-#                              licence list is what the tree holds; a tree with no licence
-#                              text gets a line that fails check 6, on purpose)
+#                              with lists made from the unpacked tree, each with the one
+#                              section of its kind (check 1 passes by construction, the
+#                              external list is an empty section, so the pinned LLVM
+#                              files are read as ours, the licence list is what the tree
+#                              holds; a tree with no licence text gets a line that fails
+#                              check 6, on purpose)
 #   one or two present         an error before any scan
 # --allow-stand-ins is for ci.yml only, until R7's lists are in the tree: release.yml
 # must never use stand-ins (scripts/check-release-workflow.py refuses the option in its
@@ -64,6 +72,7 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 lists_dir="$here/../dist"
+pins="$here/../dist/pins.toml"
 allow_stand_ins=0
 pos=()
 while [ "$#" -gt 0 ]; do
@@ -72,6 +81,9 @@ while [ "$#" -gt 0 ]; do
     --lists)
       if [ "$#" -lt 2 ]; then echo "dist-scan-archives: --lists needs a directory" >&2; exit 2; fi
       lists_dir="$2"; shift 2 ;;
+    --pins)
+      if [ "$#" -lt 2 ]; then echo "dist-scan-archives: --pins needs a file" >&2; exit 2; fi
+      pins="$2"; shift 2 ;;
     --) shift; while [ "$#" -gt 0 ]; do pos+=("$1"); shift; done ;;
     -*) echo "dist-scan-archives: unknown option $1" >&2; exit 2 ;;
     *) pos+=("$1"); shift ;;
@@ -90,7 +102,7 @@ if [ "$allow_stand_ins" = 1 ]; then
   esac
 fi
 if [ "${#pos[@]}" != 3 ]; then
-  echo "usage: dist-scan-archives.sh [--allow-stand-ins] [--lists DIR] ARCHIVES LOGS VERSION" >&2
+  echo "usage: dist-scan-archives.sh [--allow-stand-ins] [--lists DIR] [--pins FILE] ARCHIVES LOGS VERSION" >&2
   exit 2
 fi
 archives="${pos[0]}"
@@ -138,6 +150,45 @@ fi
 for f in open-sdk.files.sha256 open-sdk.symlinks; do
   if [ ! -f "$lists_dir/$f" ]; then refuse "$lists_dir/$f is missing"; fi
 done
+
+# ---- the pinned z3 version (the scan's --z3-version): the version of the group of the
+# z3 zips and of the group of the Windows z3's source, which must be the same.
+z3_version="$(python3 -I -B - "$pins" <<'PY'
+import re
+import sys
+import tomllib
+
+# The groups of dist/pins.toml: Z3_GROUP of scripts/dist-archive.py (the z3 zips of
+# the Linux and macOS archives) and the source of the Windows z3 (R6a).
+GROUPS = ("z3-4.8.16", "z3-4.8.16-source")
+
+
+def whole(rx, text):
+    """rx over all of text (None when the whole text does not fit it)."""
+    return re.compile(r"\A(?:" + rx + r")\Z").search(text)
+
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        pins = tomllib.load(f)
+except (OSError, tomllib.TOMLDecodeError) as e:
+    sys.exit(f"the pins file cannot be read: {type(e).__name__}")
+found = []
+for group in GROUPS:
+    # A dot in a bare TOML key separates tables: [z3-4.8.16] is z3-4 -> 8 -> 16.
+    t = pins
+    for part in group.split("."):
+        t = t.get(part) if isinstance(t, dict) else None
+    v = t.get("version") if isinstance(t, dict) else None
+    if not isinstance(v, str) or not whole(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+        sys.exit(f"[{group}] has no version of three numbers")
+    found.append(v)
+if found[0] != found[1]:
+    sys.exit(f"the versions of [{GROUPS[0]}] and [{GROUPS[1]}] differ")
+print(found[0])
+PY
+)" || refuse "the pinned z3 version cannot be read from $pins (see the line above)"
+echo "the pinned z3 version is $z3_version ([z3-4.8.16] and [z3-4.8.16-source] of $pins)" | tee -a "$logs/scan-lists.log"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/dist-scan-archives.XXXXXX")" || refuse "cannot make a work directory"
 trap 'rm -rf "$work"' EXIT
@@ -217,15 +268,17 @@ for kind in "${kinds[@]}"; do
     external="$work/lists/external-$kind.txt"
     licences="$work/lists/licences-$kind.txt"
     { echo "[$kind]"; (cd "$tree" && find . -mindepth 1 \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort); } > "$manifest"
-    : > "$external"
-    (cd "$tree" && if [ -d share/licenses ]; then find share/licenses -type f -printf '%P\n'; fi | LC_ALL=C sort) > "$licences"
-    # The scan refuses an empty list: this line is a check 6 failure, on purpose.
-    if [ ! -s "$licences" ]; then echo "no-licence-texts-in-the-tree" > "$licences"; fi
+    echo "[$kind]" > "$external"
+    texts="$(cd "$tree" && if [ -d share/licenses ]; then find share/licenses -type f -printf '%P\n'; fi | LC_ALL=C sort)"
+    # The scan refuses an empty section of an archive kind: this line is a check 6
+    # failure, on purpose.
+    if [ -z "$texts" ]; then texts="no-licence-texts-in-the-tree"; fi
+    printf '[%s]\n%s\n' "$kind" "$texts" > "$licences"
   fi
   python3 -I -B "$scan_py" --tree "$tree" --kind "$kind" \
     --manifest "$manifest" --external "$external" \
     --open-sdk "$lists_dir/open-sdk.files.sha256" --open-sdk-symlinks "$lists_dir/open-sdk.symlinks" \
-    --licences "$licences" > "$log" 2>&1
+    --licences "$licences" --z3-version "$z3_version" > "$log" 2>&1
   rc=$?
   cat "$log"
   verdict="$(classify "$kind" "$rc" "$log")"
