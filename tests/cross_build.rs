@@ -12422,3 +12422,320 @@ fn ci_cross_linux_is_a_build_of_its_own_and_not_in_all() {
     assert!(planner.contains("CROSS_LINUX = {\"linux\": 60}"));
     assert!(planner.contains("`all` leaves it out."));
 }
+
+// ---- scripts/dist-products.sh (FEAT-0347, R4) ----
+
+/// The files of each product, relative to `products/<os>/` (23 section 8.2).
+fn product_files(os: &str) -> Vec<String> {
+    let rt = |triple: &str, flavours: &[&str], lib: &str| -> Vec<String> {
+        flavours
+            .iter()
+            .map(|f| format!("lib/cirka/rt/{triple}/{f}{lib}"))
+            .collect()
+    };
+    let mut v = match os {
+        "linux" => {
+            let mut v = vec!["bin/cirka".to_string()];
+            v.extend(rt(
+                "x86_64-unknown-linux-gnu",
+                &["", "debug/", "pic/", "pic-debug/"],
+                "libcirka_rt.a",
+            ));
+            v
+        }
+        "windows" => {
+            let mut v = vec!["bin/cirka.exe".to_string()];
+            v.extend(rt(
+                "x86_64-pc-windows-msvc",
+                &["", "debug/"],
+                "cirka_rt.lib",
+            ));
+            v
+        }
+        "macos" => {
+            let mut v = vec!["bin/cirka".to_string()];
+            for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+                v.extend(rt(t, &["", "debug/"], "libcirka_rt.a"));
+            }
+            v
+        }
+        _ => unreachable!(),
+    };
+    v.sort();
+    v
+}
+
+/// The outputs of `build-cross.sh` for the three systems, with what the
+/// products must leave out (achc, the test binaries, the maps, SDL3 and
+/// MoltenVK, `commit.txt`), and the runtimes. Each file holds its own path.
+fn fake_cross_outputs(root: &Path) {
+    let mut files: Vec<String> = Vec::new();
+    for (sys, os) in [
+        ("linux", "linux"),
+        ("windows-mingw", "windows"),
+        ("macos", "macos"),
+    ] {
+        for f in product_files(os) {
+            let rel = match (sys, f.as_str()) {
+                ("linux", _) => f.clone(),
+                ("windows-mingw", "bin/cirka.exe") => "cirka.exe".to_string(),
+                ("macos", "bin/cirka") => "cirka".to_string(),
+                _ => f.replace("lib/cirka/rt/", "rt/"),
+            };
+            files.push(format!("{sys}/{rel}"));
+        }
+    }
+    files.extend(
+        [
+            "linux/commit.txt",
+            "windows-mingw/achc.exe",
+            "windows-mingw/commit.txt",
+            "windows-mingw/tests-win/manifest.tsv",
+            "windows-mingw/maps/cirka.map",
+            "macos/achc",
+            "macos/commit.txt",
+            "macos/sdl3/libSDL3.dylib",
+            "macos/moltenvk/LICENSE",
+        ]
+        .map(String::from),
+    );
+    for rel in files {
+        let path = root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{rel}\n")).unwrap();
+    }
+}
+
+/// The relative paths of the files under `dir`, sorted.
+fn files_under(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.push(p.strip_prefix(base).unwrap().to_str().unwrap().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// Runs `scripts/dist-products.sh` with `args`: the exit status, stdout and
+/// stderr.
+fn dist_products(args: &[&str]) -> (i32, String, String) {
+    let r = Command::new("bash")
+        .arg(root().join("scripts/dist-products.sh"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// `--from` arranges the outputs of build-cross.sh into products/<os>/ in the
+/// layout of 23 section 8.2, with only what the archives ship, and writes
+/// SHA256SUMS in the `sha256sum` format: every file but itself, the paths
+/// sorted bytewise, each hash that of the file (checked with hashlib).
+#[test]
+fn dist_products_arranges_the_layout_and_writes_the_sums() {
+    let tmp = fresh("products");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    let (code, stdout, stderr) = dist_products(&[
+        "--os",
+        "all",
+        "--from",
+        cross.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("SHA256SUMS") || stdout.contains("bin/cirka"),
+        "{stdout}"
+    );
+    let mut dirs: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs, ["linux", "macos", "windows"]);
+    let check = r#"
+import hashlib, os, sys
+d = sys.argv[1]
+data = open(os.path.join(d, "SHA256SUMS"), "rb").read()
+assert data.endswith(b"\n"), "no final newline"
+paths = []
+for line in data[:-1].split(b"\n"):
+    h, sep, p = line.partition(b"  ")
+    assert sep == b"  " and len(h) == 64 and h == h.lower(), line
+    body = open(os.path.join(d, p.decode()), "rb").read()
+    assert hashlib.sha256(body).hexdigest().encode() == h, p
+    paths.append(p)
+assert paths == sorted(paths), "not sorted bytewise"
+on_disk = sorted(
+    os.path.relpath(os.path.join(r, f), d).encode()
+    for r, _, fs in os.walk(d) for f in fs if not (r == d and f == "SHA256SUMS")
+)
+assert on_disk == paths, (on_disk, paths)
+print(len(paths))
+"#;
+    for os in ["linux", "windows", "macos"] {
+        let dir = out.join(os);
+        let mut want = product_files(os);
+        want.push("SHA256SUMS".to_string());
+        want.sort();
+        assert_eq!(files_under(&dir), want, "{os}");
+        let r = Command::new("python3")
+            .args(["-I", "-B", "-c", check])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            r.status.success(),
+            "{os}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+        // No achc, no test binary, no commit.txt.
+        for f in files_under(&dir) {
+            for refused in [
+                "achc",
+                "tests-win",
+                "commit.txt",
+                "sdl3",
+                "moltenvk",
+                ".map",
+            ] {
+                assert!(!f.contains(refused), "{os}: {f}");
+            }
+        }
+        // The compiler is executable; the libraries are not.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in product_files(os) {
+                let mode = std::fs::metadata(dir.join(&f))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o777,
+                    if f.starts_with("bin/") { 0o755 } else { 0o644 },
+                    "{os}: {f}"
+                );
+            }
+        }
+        // The content is the file of the build, copied.
+        let first = &product_files(os)[0];
+        assert!(
+            std::fs::read_to_string(dir.join(first))
+                .unwrap()
+                .contains('\n')
+        );
+    }
+    // One OS again: that directory is replaced (a stale file goes), the
+    // others are left as they are.
+    std::fs::write(out.join("linux/stale"), "x").unwrap();
+    std::fs::write(out.join("windows/keep"), "x").unwrap();
+    let (from_eq, out_eq) = (
+        format!("--from={}", cross.display()),
+        format!("--out={}", out.display()),
+    );
+    let (code, _, stderr) = dist_products(&["--os=linux", from_eq.as_str(), out_eq.as_str()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!out.join("linux/stale").exists());
+    assert!(out.join("windows/keep").exists());
+}
+
+/// It refuses an unknown or missing `--os`, an unknown argument and a
+/// `--from` that is not a directory (exit 2), and a build output that lacks a
+/// file (exit 1, naming it, and writing nothing for that OS).
+#[test]
+fn dist_products_refuses_what_it_cannot_arrange() {
+    let tmp = fresh("products-bad");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross);
+    let (c, o, f) = (
+        cross.to_str().unwrap().to_string(),
+        out.to_str().unwrap().to_string(),
+        tmp.join("nothing").to_str().unwrap().to_string(),
+    );
+    for args in [
+        vec!["--os", "freebsd", "--from", c.as_str(), "--out", o.as_str()],
+        vec!["--os", "Linux", "--from", c.as_str(), "--out", o.as_str()],
+        vec!["--os", "", "--from", c.as_str(), "--out", o.as_str()],
+        vec!["--from", c.as_str(), "--out", o.as_str()],
+        vec!["--os"],
+        vec!["--os", "linux", "--bogus"],
+        vec!["linux"],
+        vec!["--os", "linux", "--from", f.as_str(), "--out", o.as_str()],
+    ] {
+        let (code, _, stderr) = dist_products(&args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains("dist-products"), "{args:?}: {stderr}");
+        assert!(!out.exists(), "{args:?} wrote {}", out.display());
+    }
+    // A missing file: one of the four runtimes of linux.
+    std::fs::remove_file(
+        cross.join("linux/lib/cirka/rt/x86_64-unknown-linux-gnu/pic/libcirka_rt.a"),
+    )
+    .unwrap();
+    let (code, _, stderr) =
+        dist_products(&["--os", "linux", "--from", c.as_str(), "--out", o.as_str()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("pic/libcirka_rt.a"), "{stderr}");
+    assert!(!out.join("linux").exists());
+    // The windows runtime is the one of windows-mingw/rt/<msvc triple>/.
+    std::fs::remove_file(cross.join("windows-mingw/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib"))
+        .unwrap();
+    let (code, _, stderr) =
+        dist_products(&["--os", "windows", "--from", c.as_str(), "--out", o.as_str()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("debug/cirka_rt.lib"), "{stderr}");
+}
+
+/// Without `--from` it builds through build-cross.sh: the three systems with
+/// the arguments of the plan (R4), and the msvc runtime of the mingw image
+/// from its stage `rust`.
+#[test]
+fn dist_products_builds_the_three_systems_through_build_cross() {
+    let script = read("scripts/dist-products.sh");
+    for want in [
+        "build linux --out \"$cross/linux\"",
+        "build windows-mingw --out \"$cross/windows-mingw\"",
+        "build macos --runtime --sdk open --out \"$cross/macos\"",
+        "scripts/build-cross.sh \"$@\"",
+        "docker build -f docker/Dockerfile.windows-mingw --target rust",
+        "docker cp \"$cid:/rt/msvc\"",
+        "LC_ALL=C sort",
+        "sha256sum -- \"$f\"",
+        "cross=\"${from:-$root/docs/artifacts/cross}\"",
+        "out=\"$root/docs/artifacts/products\"",
+    ] {
+        assert!(script.contains(want), "dist-products.sh lacks {want:?}");
+    }
+    // The stage it builds exists and makes /rt/msvc.
+    let mingw = read("docker/Dockerfile.windows-mingw");
+    assert!(mingw.contains("FROM tool AS rust"));
+    assert!(mingw.contains("cp \"target/rt-$m/$m/release/cirka_rt.lib\" /rt/msvc/cirka_rt.lib"));
+    assert!(mingw.contains("/rt/msvc/debug/cirka_rt.lib"));
+    // The scripts of the tree are executable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(root().join("scripts/dist-products.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(mode & 0o111 != 0, "{mode:o}");
+    }
+}
