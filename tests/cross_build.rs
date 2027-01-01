@@ -3408,6 +3408,58 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
     let (code, out) = check("sdl3", &sdl3, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains(differ), "{out}");
+    // The signed range covers the slice (fix round 4). The review's forgery,
+    // in the fixtures' shape (no segment): a valid signature placed early,
+    // at 0x300 (after the usage text, before the symbol table), signs the
+    // one page before it, and the tables after it are signed by nothing. The
+    // file is written as it is.
+    let mut early = macho_of("cirka", &[CPU_ARM64], false, 2, true);
+    let len = early.len();
+    let size = sign_slice(&mut early, 0, len, 0x300);
+    assert!(size > 0, "the early signature fits before the symbol table");
+    write_all(
+        &d,
+        &[("achc", macho_of("achc", &[CPU_ARM64], false, 2, true))],
+    );
+    std::fs::write(d.join("cirka"), &early).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    let cut_short = format!(
+        "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x1000 with ",
+        0x300 + size
+    );
+    assert!(out.contains(&cut_short), "{out}");
+    assert!(!out.contains("Traceback"), "{out}");
+    // Junk after a real signature: 4096 bytes after a thin file (its
+    // signature ends at SIG_AT + 0x94), and one byte at the end of the
+    // arm64 slice of a fat file.
+    let mut junk = thin.clone();
+    junk.extend(std::iter::repeat_n(0xABu8, 4096));
+    std::fs::write(d.join("cirka"), &junk).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x2000 \
+             with 4096 non-zero bytes (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
+    let mut junk = cirka.clone();
+    junk[0x2FFF] = 1;
+    write_all(&d, &[("achc", achc.clone())]);
+    std::fs::write(d.join("cirka"), &junk).unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x1000 \
+             with 1 non-zero byte (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
     // The self-test's cases.
     let script = read("scripts/check-cross-artifacts.py");
     for want in [
@@ -3432,6 +3484,21 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         "macos signature: a tampered SDL3 library",
         "macos signature: a tampered MoltenVK",
         "macos signature: the measurement on the ok line",
+        "macos signature: the fakes end __LINKEDIT with the signature, at the end of the slice",
+        "macos signature: the signature in the middle of __TEXT, later code tampered",
+        "macos signature: junk after the signature",
+        "macos signature: a zero tail after the signature, no segment",
+        "macos signature: junk after the signature, no segment",
+        "macos signature: a segment that ends past dataoff",
+        "macos signature: __LINKEDIT not ending at the end of the signature",
+        "macos signature: segments but no __LINKEDIT",
+        "macos signature: dataoff inside the load commands",
+        "macos signature: a v0x20400 directory whose hash slots overlap the execSeg fields",
+        "macos signature: an unknown newer version",
+        "macos signature: a non-zero preEncryptOffset",
+        "macos signature: a blob present whose slot is not listed",
+        "macos signature: overlapping fat entries",
+        "macos signature: overlapping fat entries of a dylib",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
@@ -12428,8 +12495,25 @@ fn build_cross_goes_on_without_a_commit_when_git_fails() {
 #[test]
 fn the_checker_finds_the_commit_in_achc() {
     let commit = "a1f231c";
+    // A Mach-O achc holds the commit in its data, before the code signature
+    // (the checker holds the bytes after a signature to zeros): it goes after
+    // the usage text of each slice, and `write_all` signs the file again. A
+    // PE file takes it at its end.
     let with = |mut v: Vec<u8>| {
-        v.extend_from_slice(format!("\0aCHC \0{commit}\0").as_bytes());
+        let mark = format!("\0aCHC \0{commit}\0").into_bytes();
+        let usage = usage_of("achc");
+        let places: Vec<usize> = v
+            .windows(usage.len())
+            .enumerate()
+            .filter(|(_, w)| *w == usage)
+            .map(|(i, _)| i + 0x80)
+            .collect();
+        if places.is_empty() {
+            v.extend_from_slice(&mark);
+        }
+        for at in places {
+            v[at..at + mark.len()].copy_from_slice(&mark);
+        }
         v
     };
     let line = format!("achc holds the commit {commit}");
