@@ -14122,12 +14122,16 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     assert!(text.contains("-v \"$PWD:/work:ro\" -v \"$RUNNER_TEMP/products:/products:ro\""));
     assert!(text.contains("VERSION: ${{ steps.ver.outputs.version }}"));
     assert!(text.contains("EPOCH: ${{ steps.ver.outputs.epoch }}"));
-    // The cache of the pinned downloads, keyed by the pins file.
+    // The cache of the pinned downloads, keyed by the pins file. v2: the early run
+    // saved a v1 cache with llvm-mingw only, and the key is immutable; the comment
+    // at the key says when to bump it.
     assert_eq!(
-        text.matches("key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}")
+        text.matches("key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}")
             .count(),
         2
     );
+    assert!(!text.contains("dist-pins-v1-"));
+    assert!(text.contains("Bump the version in the key"));
     // The outputs: archives, logs, 7 days; a summary even when a step failed.
     let up = dist[at("name: dist-archives")..].join("\n");
     assert!(up.contains("path: ${{ runner.temp }}/archives"));

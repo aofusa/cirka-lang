@@ -1061,12 +1061,16 @@ jobs:
             | tee "$RUNNER_TEMP/dist-logs/image.log"
           docker run --rm cirka-dist-tools sh -c 'python3 --version && llvm-lipo --version' 2>&1 \
             | tee -a "$RUNNER_TEMP/dist-logs/image.log"
-      # The pinned llvm-mingw archives (dist/pins.toml), fetched once per pins file.
+      # The pinned files the archives need (dist/pins.toml: llvm-mingw, the z3 zips and the
+      # Open SDK), fetched once per pins file. Bump the version in the key (v2, v3, ...) when
+      # the set of pinned files that this job fetches changes: a key that was saved with
+      # fewer files would be restored as it is, and the missing files fetched on every run
+      # and never saved (the key is immutable).
       - id: pins
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
-          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+          key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - name: Build the archives
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -1091,7 +1095,7 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
-          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+          key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: dist-archives
