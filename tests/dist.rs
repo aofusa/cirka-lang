@@ -2495,6 +2495,11 @@ fn scan_passes_the_complete_tree_of_each_archive_kind() {
         };
         c.put(z3, b"a dummy z3\n");
         c.put("share/licenses/z3/LICENSE.txt", b"the licence of z3\n");
+        // The Windows z3 is built from source: the note on its replacements
+        // (R6c) is beside the licence.
+        if kind == "windows" {
+            c.put("share/licenses/z3/PATCHES.txt", b"the patch note of z3\n");
+        }
         let out = c.run();
         assert_scan_passes(&out);
         assert!(
@@ -2581,6 +2586,9 @@ fn scan_refuses_the_named_texts_of_r7a_each_with_its_own_path() {
         c.kind = kind;
         assert_scan_passes(&c.run());
         c.put(z3, b"a dummy z3\n");
+        if kind == "windows" {
+            c.put("share/licenses/z3/PATCHES.txt", b"the patch note of z3\n");
+        }
         let out = c.run();
         assert_scan_fails(&out, "6", "share/licenses/z3/LICENSE.txt");
         assert_eq!(six_lines(&out).len(), 1, "{kind}: {}", out.stdout);
@@ -2594,6 +2602,117 @@ fn scan_refuses_the_named_texts_of_r7a_each_with_its_own_path() {
     let c = Case::new();
     c.put("libexec/llvm/bin/z3-like-name-below", b"x");
     assert_scan_passes(&c.run());
+}
+
+/// Check 6 and z3's texts (FEAT-0347 R6c): a Windows archive with
+/// libexec/z3.exe needs share/licenses/z3/PATCHES.txt (the note on the
+/// replacements in z3's source) as well as LICENSE.txt, with the refusals of
+/// the other texts; a Windows archive without z3 passes; the texts of z3 in an
+/// archive that ships no z3 fail; so does PATCHES.txt beside a z3 that is not
+/// z3.exe.
+#[test]
+fn scan_requires_the_patch_note_with_z3_exe_and_refuses_z3_texts_without_z3() {
+    let note = "share/licenses/z3/PATCHES.txt";
+    let licence = "share/licenses/z3/LICENSE.txt";
+    let mut c = Case::new();
+    c.kind = "windows";
+    // Without z3, nothing of z3 is asked for.
+    assert_scan_passes(&c.run());
+    // z3.exe, its licence and the note.
+    c.put("libexec/z3.exe", b"a dummy z3\n");
+    c.put(licence, b"the licence of z3\n");
+    c.put(note, b"the patch note of z3\n");
+    let out = c.run();
+    assert_scan_passes(&out);
+    assert!(out.stdout.lines().any(|l| l == "ok 6"), "{}", out.stdout);
+    // Without the note: one failure of check 6, naming it and why.
+    std::fs::remove_file(c.path(note)).unwrap();
+    let out = c.run();
+    assert_scan_fails(&out, "6", note);
+    let lines = six_lines(&out);
+    assert_eq!(lines.len(), 1, "{}", out.stdout);
+    assert!(
+        lines[0].contains("missing (libexec/z3.exe is built from z3's source with replacements"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(fail_lines(&out).len(), 1, "{}", out.stdout);
+    // Empty, a link, a directory: as the other texts.
+    std::fs::write(c.path(note), b"").unwrap();
+    let out = c.run();
+    assert_scan_fails(&out, "6", note);
+    assert!(six_lines(&out)[0].ends_with(": empty"), "{}", out.stdout);
+    std::fs::remove_file(c.path(note)).unwrap();
+    c.symlink(note, "LICENSE.txt");
+    let out = c.run();
+    assert_scan_fails(&out, "6", note);
+    assert!(
+        six_lines(&out)
+            .iter()
+            .any(|l| l.starts_with(&format!("FAIL 6 {note}: "))
+                && l.ends_with(": not a regular file")),
+        "{}",
+        out.stdout
+    );
+    std::fs::remove_file(c.path(note)).unwrap();
+    std::fs::create_dir(c.path(note)).unwrap();
+    std::fs::write(c.path(&format!("{note}/inside")), b"x").unwrap();
+    let out = c.run();
+    assert_scan_fails(&out, "6", note);
+    assert_eq!(six_lines(&out).len(), 1, "{}", out.stdout);
+    assert!(
+        six_lines(&out)[0].ends_with(": not a regular file"),
+        "{}",
+        out.stdout
+    );
+    std::fs::remove_dir_all(c.path(note)).unwrap();
+    // The texts of z3 without z3: in each archive kind, the licence alone,
+    // the note alone, and both, each one failure that names the directory.
+    for kind in SCAN_KINDS {
+        for texts in [&[licence][..], &[note], &[licence, note]] {
+            let mut c = Case::new();
+            c.kind = kind;
+            for t in texts {
+                c.put(t, b"a text of z3\n");
+            }
+            let out = c.run();
+            assert_scan_fails(&out, "6", "share/licenses/z3");
+            let lines = six_lines(&out);
+            assert_eq!(lines.len(), 1, "{kind} {texts:?}: {}", out.stdout);
+            assert!(
+                lines[0].contains(&format!(
+                    "holds {} text(s) of z3, but libexec/ has no z3: texts of something the archive does not ship",
+                    texts.len()
+                )),
+                "{kind} {texts:?}: {}",
+                lines[0]
+            );
+            assert_eq!(
+                fail_lines(&out).len(),
+                1,
+                "{kind} {texts:?}: {}",
+                out.stdout
+            );
+        }
+    }
+    // The note beside the z3 of a zip (libexec/z3, not z3.exe): it fails.
+    for kind in ["linux", "macos", "windows"] {
+        let mut c = Case::new();
+        c.kind = kind;
+        c.put("libexec/z3", b"a dummy z3\n");
+        c.put(licence, b"the licence of z3\n");
+        assert_scan_passes(&c.run());
+        c.put(note, b"the patch note of z3\n");
+        let out = c.run();
+        assert_scan_fails(&out, "6", note);
+        let lines = six_lines(&out);
+        assert_eq!(lines.len(), 1, "{kind}: {}", out.stdout);
+        assert!(
+            lines[0].contains("is there, but libexec/ has no z3.exe"),
+            "{kind}: {}",
+            lines[0]
+        );
+    }
 }
 
 #[test]
@@ -6700,16 +6819,36 @@ fn the_windows_archive_takes_z3_exe_from_the_products_when_they_have_it() {
     );
     let l = read_archive(&case.dir.join("out-none"), "windows-x86_64", "zip");
     assert!(!l.files.contains_key("libexec/z3.exe"));
-    // R6 puts it in the products (not executable here: the archive makes it 0755).
+    // R6 puts it in the products (not executable here: the archive makes it
+    // 0755), with z3's licence and the patch note (R6c) that
+    // dist-products.sh arranges beside it.
     let dir = case.products().join("windows");
     std::fs::create_dir_all(dir.join("libexec")).unwrap();
     std::fs::write(dir.join("libexec/z3.exe"), "a z3.exe of R6\n").unwrap();
+    std::fs::create_dir_all(dir.join("share/licenses/z3")).unwrap();
+    std::fs::write(
+        dir.join("share/licenses/z3/LICENSE.txt"),
+        "z3: MIT License\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("share/licenses/z3/PATCHES.txt"),
+        "exactly 1 replacements\n\n  src/a.h: x -> y\n",
+    )
+    .unwrap();
     archive_input(&["sums", dir.to_str().unwrap()]);
     let r = case.run("out", &["--os", "windows"]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
     assert!(
         r.stdout
             .contains("windows: libexec/z3.exe from the products"),
+        "{}",
+        r.stdout
+    );
+    assert!(
+        r.stdout.contains(
+            "windows: share/licenses/z3/LICENSE.txt, share/licenses/z3/PATCHES.txt from the products"
+        ),
         "{}",
         r.stdout
     );
@@ -6720,13 +6859,30 @@ fn the_windows_archive_takes_z3_exe_from_the_products_when_they_have_it() {
         archive_text(&out, "windows-x86_64", "zip", "libexec/z3.exe"),
         "a z3.exe of R6\n"
     );
-    // Nothing else changed: the same files as without it, and z3.exe.
+    for (rel, text) in [
+        ("share/licenses/z3/LICENSE.txt", "z3: MIT License\n"),
+        (
+            "share/licenses/z3/PATCHES.txt",
+            "exactly 1 replacements\n\n  src/a.h: x -> y\n",
+        ),
+    ] {
+        assert_eq!(l.files[rel].0, 0o644, "{rel}");
+        assert_eq!(archive_text(&out, "windows-x86_64", "zip", rel), text);
+    }
+    // Nothing else changed: the same files as without it, and z3.exe with
+    // its two texts.
     let mut want: BTreeSet<String> =
         read_archive(&case.dir.join("out-none"), "windows-x86_64", "zip")
             .files
             .into_keys()
             .collect();
-    want.insert("libexec/z3.exe".to_string());
+    for rel in [
+        "libexec/z3.exe",
+        "share/licenses/z3/LICENSE.txt",
+        "share/licenses/z3/PATCHES.txt",
+    ] {
+        want.insert(rel.to_string());
+    }
     let got: BTreeSet<String> = l.files.keys().cloned().collect();
     assert_eq!(got, want);
 }

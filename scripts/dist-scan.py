@@ -98,7 +98,9 @@ The checks (the numbers are those of section 10.5):
          windows); the six texts of share/licenses/mingw-w64/ for linux and
          windows (and whenever lib/cirka/sysroot/x86_64-w64-mingw32 is
          there); share/licenses/z3/LICENSE.txt whenever libexec/ holds an
-         entry whose name starts with z3; and, for linux and macos (and
+         entry whose name starts with z3, and share/licenses/z3/PATCHES.txt
+         (the note on the replacements in z3's source, R6c) whenever it
+         holds libexec/z3.exe; and, for linux and macos (and
          whenever lib/cirka/sysroot/macos is there), the Open SDK's
          share/licenses/open-sdk/SOURCE-OFFER.txt, README.LICENSE.txt,
          LICENSE, LICENSES.md, libiconv/COPYING.LIB, the three
@@ -112,8 +114,12 @@ The checks (the numbers are those of section 10.5):
          lib/cirka/sysroot/macos/MacOSX11.3.sdk/usr/share/licenses/open-sdk/
          is in the tree, share/licenses/open-sdk/<rel> for each of its regular
          files, a regular file with the same bytes. Each
-         missing path is one failure, named. The light and full kinds (the
-         images, FEAT-0348) have only --licences.
+         missing path is one failure, named. An archive kind whose
+         share/licenses/z3/ holds anything while libexec/ holds no z3 fails
+         (texts of something it does not ship), and so does one with
+         share/licenses/z3/PATCHES.txt and a libexec/ z3 that is not z3.exe.
+         The light and full kinds (the images, FEAT-0348) have only
+         --licences.
   6a     --kind light only: no cross part (anything under lib/cirka/sysroot/,
          a windows or macos runtime of lib/cirka/rt/, a windows or darwin
          directory of the clang resource directory, any name with mingw, the
@@ -398,6 +404,11 @@ CROSS_LINKERS = ("ld64.lld", "lld-link", "lld-link.exe")
 # Check 6 of the archive kinds (FEAT-0347 R7a): the texts that every archive of
 # the kind holds, whatever --licences lists (23 sections 5.6, 8.2 and 8.4).
 ARCHIVE_KINDS = ("linux", "windows", "macos")
+# z3's texts (check 6): the Windows z3 is built from source, with the note on
+# its replacements beside z3's licence (FEAT-0347 R6c).
+Z3_TEXT_DIR = "share/licenses/z3"
+Z3_PATCHES = "share/licenses/z3/PATCHES.txt"
+WINDOWS_Z3 = "libexec/z3.exe"
 LLVM_PARTS = {
     "linux": ("llvm", "clang", "lld", "compiler-rt", "libunwind"),
     "windows": ("llvm", "clang", "lld", "compiler-rt", "libunwind", "libcxx", "libcxxabi"),
@@ -1367,10 +1378,30 @@ def archive_texts(kind, entries, zig_rt=False):
             (f"share/licenses/zig/{t}", "zig's compiler_rt is in the archive (the macos kind, or a file of bin/ or libexec/ has its names), 23 section 8.4")
             for t in ZIG_TEXTS
         ]
-    z3 = [r for r in rels if r.startswith("libexec/") and "/" not in r[8:] and r[8:].lower().startswith("z3")]
-    if z3:
+    if libexec_z3(rels):
         out.append(("share/licenses/z3/LICENSE.txt", "libexec/ holds z3, 23 section 8.4"))
+    if WINDOWS_Z3 in rels:
+        out.append((Z3_PATCHES, f"{WINDOWS_Z3} is built from z3's source with replacements, 23 sections 3 and 8.4"))
     return out, (RUST_TEXT_DIR, lic)
+
+
+def libexec_z3(rels):
+    """The entries of libexec/ (directly in it) whose name starts with z3."""
+    return [r for r in rels if r.startswith("libexec/") and "/" not in r[8:] and r[8:].lower().startswith("z3")]
+
+
+def check_z3_texts(entries, rep):
+    """Check 6 of an archive kind (FEAT-0347 R6c): share/licenses/z3/ holds the
+    texts of the z3 that libexec/ ships, and nothing when it ships none; the
+    patch note PATCHES.txt belongs to libexec/z3.exe alone (the Windows z3,
+    built from source; the other archives take z3's own builds)."""
+    rels = {e.rel for e in entries}
+    texts = [e.rel for e in entries if e.rel.startswith(Z3_TEXT_DIR + "/") and e.kind != "dir"]
+    z3 = libexec_z3(rels)
+    if texts and not z3:
+        rep.fail("6", Z3_TEXT_DIR, f"holds {len(texts)} text(s) of z3, but libexec/ has no z3: texts of something the archive does not ship")
+    elif z3 and WINDOWS_Z3 not in rels and Z3_PATCHES in rels:
+        rep.fail("6", Z3_PATCHES, f"is there, but libexec/ has no z3.exe (the note is on the replacements in the source of {WINDOWS_Z3})")
 
 
 def check_text_file(tree, rel, reason, rep):
@@ -1529,6 +1560,7 @@ def scan(args):
             check_text_file(tree, rel, reason, rep)
     if args.kind in ARCHIVE_KINDS:
         check_sdk_licence_copies(tree, entries, seen, rep)
+        check_z3_texts(entries, rep)
     if text_dir:
         d, reason = text_dir
         found = [

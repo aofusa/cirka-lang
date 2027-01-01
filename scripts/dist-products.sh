@@ -15,18 +15,37 @@
 #   windows  build-cross.sh windows-mingw --runtime: cirka.exe built for gnullvm
 #            with llvm-mingw (no Microsoft file), and the runtime for
 #            x86_64-pc-windows-msvc, release and debug (only build-cross.sh
-#            knows the images; this script runs no Docker command itself)
+#            knows the images; this script runs no Docker command itself);
+#            then build-cross.sh windows-z3 into windows-z3/: z3 for Windows
+#            (R6c), whose z3-build.txt says built, failed or skipped
 #   macos    build-cross.sh macos --runtime --sdk open: the universal cirka, and
 #            the runtime for aarch64-apple-darwin and x86_64-apple-darwin,
 #            release and debug (the Open SDK of dist/pins.toml)
 # With --from DIR it builds nothing: DIR holds the outputs of build-cross.sh,
-# one directory per system (linux/, windows-mingw/, macos/), and the files are
-# only arranged. The windows runtime is then DIR/windows-mingw/rt/
-# x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib} (the windows-mingw
-# job of CI outputs it: `build-cross.sh windows-mingw --runtime`).
+# one directory per system (linux/, windows-mingw/ and windows-z3/, macos/),
+# and the files are only arranged. The windows runtime is then
+# DIR/windows-mingw/rt/x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib}
+# (the windows-mingw job of CI outputs it: `build-cross.sh windows-mingw
+# --runtime`).
+#
+# z3 for Windows (FEAT-0347 R6c; 23-distribution.md sections 3 and 7): the
+# windows product needs DIR/windows-z3/, the output of `build-cross.sh
+# windows-z3` (CI's `ci-cross: windows-z3`), for --os windows and all; a run
+# without it is refused with how to make it, so that "no z3" is always a
+# status that was decided (`--z3-windows skip`), never a missing directory.
+# The first line of windows-z3/z3-build.txt decides:
+#   built    windows-z3/z3.exe becomes libexec/z3.exe (755), and
+#            windows-z3/LICENSE.txt and windows-z3/z3-patches.txt (the note on
+#            the replacements the stage made in z3's source) become
+#            share/licenses/z3/LICENSE.txt and share/licenses/z3/PATCHES.txt
+#            (644)
+#   failed, skipped
+#            nothing; the log says `windows: z3 for Windows was not built
+#            (<status>): the Windows archive has no z3`
+#   anything else (a missing or empty file too) is refused.
 #
 # The commit of --from: each system's commit.txt (written by build-cross.sh: the
-# short commit it built) is printed next to `git rev-parse HEAD` of this
+# short commit it built; windows has two, windows-mingw/ and windows-z3/) is printed next to `git rev-parse HEAD` of this
 # checkout, and the run is refused when one is empty, missing or not the HEAD
 # (its HEAD starts with it), unless --allow-commit-mismatch is given (the trials
 # of earlier runs' products in ci.yml; release.yml never passes it). Without
@@ -53,6 +72,8 @@
 #            lib/cirka/rt/x86_64-unknown-linux-gnu/{libcirka_rt.a,debug/,pic/,pic-debug/}
 #   windows  bin/cirka.exe
 #            lib/cirka/rt/x86_64-pc-windows-msvc/{cirka_rt.lib,debug/cirka_rt.lib}
+#            libexec/z3.exe, share/licenses/z3/{LICENSE.txt,PATCHES.txt} when
+#            z3 for Windows was built (above)
 #   macos    bin/cirka
 #            lib/cirka/rt/<triple>/{libcirka_rt.a,debug/libcirka_rt.a}
 #            for aarch64-apple-darwin and x86_64-apple-darwin
@@ -279,6 +300,13 @@ files_of() {
             for f in "" debug/; do
                 echo "644 windows-mingw/rt/$rt_msvc/${f}cirka_rt.lib lib/cirka/rt/$rt_msvc/${f}cirka_rt.lib"
             done
+            # z3 for Windows, only when it was built (z3_windows_ok has read
+            # the status before anything calls this).
+            if [ "$(z3_windows_status)" = built ]; then
+                echo "755 windows-z3/z3.exe libexec/z3.exe"
+                echo "644 windows-z3/LICENSE.txt share/licenses/z3/LICENSE.txt"
+                echo "644 windows-z3/z3-patches.txt share/licenses/z3/PATCHES.txt"
+            fi
             ;;
         macos)
             echo "755 macos/cirka bin/cirka"
@@ -356,12 +384,44 @@ EOF
     cat "$out/$name/SHA256SUMS"
 }
 
-# The build output directory of a system (build-cross.sh's --out).
-cross_dir() {
+# The build output directories of a system (build-cross.sh's --out).
+cross_dirs() {
     case "$1" in
         linux) echo linux ;;
-        windows) echo windows-mingw ;;
+        windows) echo windows-mingw windows-z3 ;;
         macos) echo macos ;;
+    esac
+}
+
+# The first line of windows-z3/z3-build.txt, exactly (empty when there is no
+# such file).
+z3_windows_status() {
+    if [ -f "$cross/windows-z3/z3-build.txt" ]; then
+        sed -n 1p -- "$cross/windows-z3/z3-build.txt"
+    fi
+}
+
+# z3 for Windows (R6c): windows-z3/ must be there, and the first line of its
+# z3-build.txt must be built, failed or skipped. Prints what the product gets,
+# or returns 1 with a message.
+z3_windows_ok() {
+    local status
+    if [ ! -d "$cross/windows-z3" ]; then
+        echo "dist-products: windows: $cross/windows-z3 is missing: make it with scripts/build-cross.sh windows-z3 --out $cross/windows-z3 (--z3-windows skip when the Windows archive is to have no z3), or in CI with ci-cross: windows-z3" >&2
+        return 1
+    fi
+    status="$(z3_windows_status)"
+    case "$status" in
+        built)
+            echo "==> dist-products: windows: z3 for Windows was built: libexec/z3.exe, share/licenses/z3/LICENSE.txt and share/licenses/z3/PATCHES.txt"
+            ;;
+        failed | skipped)
+            echo "==> dist-products: windows: z3 for Windows was not built ($status): the Windows archive has no z3"
+            ;;
+        *)
+            echo "dist-products: windows: the first line of $cross/windows-z3/z3-build.txt is not built, failed or skipped (build-cross.sh windows-z3 writes it)" >&2
+            return 1
+            ;;
     esac
 }
 
@@ -374,43 +434,44 @@ commits_ok() {
     head="$(git rev-parse HEAD 2>/dev/null || true)"
     echo "==> dist-products: HEAD of this checkout: ${head:-unknown}"
     for name in $systems; do
-        dir="$(cross_dir "$name")"
-        if [ -f "$cross/$dir/commit.txt" ]; then
-            # Only the white space around the text goes (the line end): a space
-            # inside it stays, and makes it no hash.
-            text="$(cat -- "$cross/$dir/commit.txt")"
-            text="${text#"${text%%[![:space:]]*}"}"
-            text="${text%"${text##*[![:space:]]}"}"
-        else
-            text=""
-        fi
-        # The text is printed only when it is a hash: a refused file is named,
-        # not quoted.
-        if [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
-            echo "==> dist-products: $dir/commit.txt: $text"
-        elif [ -z "$text" ]; then
-            echo "==> dist-products: $dir/commit.txt: (missing or empty)"
-        else
-            echo "==> dist-products: $dir/commit.txt: (not a commit hash)"
-        fi
-        if [ -z "$text" ]; then
-            echo "dist-products: $name: $cross/$dir/commit.txt is missing or empty, so the commit of the build is unknown" >&2
-            bad=1
-        elif ! [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
-            echo "dist-products: $name: $dir/commit.txt is not a commit hash (7 to 40 lowercase hex digits), so the commit of the build is unknown" >&2
-            bad=1
-        elif [ -z "$head" ]; then
-            echo "dist-products: $name: this checkout has no HEAD to compare $dir/commit.txt with" >&2
-            bad=1
-        else
-            case "$head" in
-                "$text"*) ;;
-                *)
-                    echo "dist-products: $name: $dir/commit.txt is $text, but this checkout is at $head" >&2
-                    bad=1
-                    ;;
-            esac
-        fi
+        for dir in $(cross_dirs "$name"); do
+            if [ -f "$cross/$dir/commit.txt" ]; then
+                # Only the white space around the text goes (the line end): a space
+                # inside it stays, and makes it no hash.
+                text="$(cat -- "$cross/$dir/commit.txt")"
+                text="${text#"${text%%[![:space:]]*}"}"
+                text="${text%"${text##*[![:space:]]}"}"
+            else
+                text=""
+            fi
+            # The text is printed only when it is a hash: a refused file is named,
+            # not quoted.
+            if [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
+                echo "==> dist-products: $dir/commit.txt: $text"
+            elif [ -z "$text" ]; then
+                echo "==> dist-products: $dir/commit.txt: (missing or empty)"
+            else
+                echo "==> dist-products: $dir/commit.txt: (not a commit hash)"
+            fi
+            if [ -z "$text" ]; then
+                echo "dist-products: $name: $cross/$dir/commit.txt is missing or empty, so the commit of the build is unknown" >&2
+                bad=1
+            elif ! [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
+                echo "dist-products: $name: $dir/commit.txt is not a commit hash (7 to 40 lowercase hex digits), so the commit of the build is unknown" >&2
+                bad=1
+            elif [ -z "$head" ]; then
+                echo "dist-products: $name: this checkout has no HEAD to compare $dir/commit.txt with" >&2
+                bad=1
+            else
+                case "$head" in
+                    "$text"*) ;;
+                    *)
+                        echo "dist-products: $name: $dir/commit.txt is $text, but this checkout is at $head" >&2
+                        bad=1
+                        ;;
+                esac
+            fi
+        done
     done
     if [ "$bad" = 1 ] && [ "$allow_mismatch" = 1 ]; then
         echo "dist-products: --allow-commit-mismatch: going on" >&2
@@ -497,20 +558,32 @@ fi
 echo "==> dist-products: the Rust texts of $rust_version: COPYRIGHT-library.html and $(printf '%s\n' "$rust_texts" | wc -l) licence texts; no registry crate"
 
 if [ -n "$from" ]; then
+    # windows-z3/ first: its absence is named with how to make it, not as a
+    # missing commit.txt.
+    case " $systems " in
+        *" windows "*) [ -d "$cross/windows-z3" ] || { z3_windows_ok; exit 1; } ;;
+    esac
     commits_ok || exit 1
 else
     for name in $systems; do
         case "$name" in
             linux) build linux --out "$cross/linux" ;;
-            windows) build windows-mingw --runtime --out "$cross/windows-mingw" ;;
+            windows)
+                build windows-mingw --runtime --out "$cross/windows-mingw"
+                build windows-z3 --out "$cross/windows-z3"
+                ;;
             macos) build macos --runtime --sdk open --out "$cross/macos" ;;
         esac
     done
 fi
 
-# Every requested system is checked before any OUT/<os> is replaced.
+# Every requested system is checked before any OUT/<os> is replaced (for
+# windows, z3 for Windows first: the files it adds depend on its status).
 bad=0
 for name in $systems; do
+    if [ "$name" = windows ]; then
+        z3_windows_ok || { bad=1; continue; }
+    fi
     inputs_ok "$name" || bad=1
 done
 [ "$bad" = 0 ] || exit 1

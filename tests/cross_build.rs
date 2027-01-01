@@ -14523,7 +14523,9 @@ const CROSS_SYSTEMS: [(&str, &str); 3] = [
 /// MoltenVK), and the runtimes. Each file holds its own path; each system's
 /// `commit.txt` holds `commit` (the short commit the build says it is of).
 /// (The standard library and the header are not in them: the script takes
-/// those from its checkout.)
+/// those from its checkout.) z3 for Windows (R6c) is `windows-z3/` with
+/// z3-build.txt `skipped` and its commit.txt, so that the windows product is
+/// [`product_files`] (`fake_windows_z3` makes another status).
 fn fake_cross_outputs(root: &Path, commit: &str) {
     let mut files: Vec<String> = Vec::new();
     for (sys, os) in CROSS_SYSTEMS {
@@ -14556,6 +14558,42 @@ fn fake_cross_outputs(root: &Path, commit: &str) {
     for (sys, _) in CROSS_SYSTEMS {
         std::fs::write(root.join(sys).join("commit.txt"), format!("{commit}\n")).unwrap();
     }
+    fake_windows_z3(root, "skipped\n");
+    std::fs::write(root.join("windows-z3/commit.txt"), format!("{commit}\n")).unwrap();
+}
+
+/// The files of z3 for Windows in a product (R6c), relative to
+/// `products/windows/`, and the file of `windows-z3/` each comes from.
+const Z3_PRODUCT_FILES: [(&str, &str); 3] = [
+    ("libexec/z3.exe", "windows-z3/z3.exe"),
+    ("share/licenses/z3/LICENSE.txt", "windows-z3/LICENSE.txt"),
+    ("share/licenses/z3/PATCHES.txt", "windows-z3/z3-patches.txt"),
+];
+
+/// `windows-z3/` of the outputs under `root` as `build-cross.sh windows-z3`
+/// leaves it for the z3-build.txt `status` (its text as it is): z3.exe,
+/// LICENSE.txt and z3-patches.txt (each holding its own path) only when the
+/// first line is `built`; its commit.txt is left as it is.
+fn fake_windows_z3(root: &Path, status: &str) {
+    let d = root.join("windows-z3");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("z3-build.txt"), status).unwrap();
+    for (_, src) in Z3_PRODUCT_FILES {
+        let path = root.join(src);
+        if status.lines().next() == Some("built") {
+            std::fs::write(&path, format!("{src}\n")).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// [`product_files`] of windows with the files of z3 for Windows.
+fn windows_product_files_with_z3() -> Vec<String> {
+    let mut v = product_files("windows");
+    v.extend(Z3_PRODUCT_FILES.iter().map(|(f, _)| f.to_string()));
+    v.sort();
+    v
 }
 
 /// The short commit of the repository `repo`, as `build-cross.sh` writes it.
@@ -15391,13 +15429,46 @@ fn dist_products_checks_the_commit_of_from_outputs() {
     let (code, stdout, stderr) = dist_products(&repo, &base);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains(&head), "{stdout}");
-    for dir in ["linux", "windows-mingw", "macos"] {
+    for dir in ["linux", "windows-mingw", "windows-z3", "macos"] {
         assert!(
             stdout.contains(&format!("{dir}/commit.txt: {short}")),
             "{dir}: {stdout}"
         );
     }
     let allowed = [&base[..], &["--allow-commit-mismatch"]].concat();
+    // windows-z3/commit.txt takes part (R6c): a mismatch is refused, with
+    // --os windows too, and the flag lets it through.
+    let z3_commit = cross.join("windows-z3/commit.txt");
+    std::fs::write(&z3_commit, "deadbee\n").unwrap();
+    for os in ["all", "windows"] {
+        let args = ["--os", os, "--from", c, "--out", o];
+        let (code, _, stderr) = dist_products(&repo, &args);
+        assert_eq!(code, 1, "{os}: {stderr}");
+        assert!(
+            stderr.contains("windows: windows-z3/commit.txt is deadbee, but this checkout is at"),
+            "{os}: {stderr}"
+        );
+        let (code, _, stderr) =
+            dist_products(&repo, &[&args[..], &["--allow-commit-mismatch"]].concat());
+        assert_eq!(code, 0, "{os} with the flag: {stderr}");
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+    std::fs::remove_file(&z3_commit).unwrap();
+    let (code, _, stderr) = dist_products(&repo, &base);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("windows-z3/commit.txt is missing or empty"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+    std::fs::write(&z3_commit, format!("{short}\n")).unwrap();
+    // linux alone does not read windows-z3/.
+    std::fs::remove_dir_all(cross.join("windows-z3")).unwrap();
+    let (code, _, stderr) = dist_products(&repo, &["--os", "linux", "--from", c, "--out", o]);
+    assert_eq!(code, 0, "{stderr}");
+    // (out/ is there again, as the cases below expect.)
+    fake_windows_z3(&cross, "skipped\n");
+    std::fs::write(&z3_commit, format!("{short}\n")).unwrap();
     let mac = cross.join("macos/commit.txt");
     for (what, text, want) in [
         (
@@ -15462,6 +15533,163 @@ fn dist_products_checks_the_commit_of_from_outputs() {
         !read(".github/workflows/release.yml").contains("allow-commit-mismatch"),
         "release.yml passes --allow-commit-mismatch"
     );
+}
+
+/// z3 for Windows in the windows product (R6c): `--from` must hold
+/// `windows-z3/` for `--os windows` and `all` (refused, with how to make it,
+/// when it is missing: "no z3" is a status, never a missing directory); the
+/// first line of its z3-build.txt decides: `built` arranges libexec/z3.exe
+/// (755) and share/licenses/z3/{LICENSE.txt,PATCHES.txt} (644), `failed` and
+/// `skipped` arrange nothing and say so, anything else is refused before any
+/// product is replaced.
+#[test]
+fn dist_products_arranges_z3_for_windows_by_the_status_of_its_build() {
+    let tmp = fresh("products-z3");
+    let repo = products_repo("products-z3-repo");
+    let cross = tmp.join("cross");
+    let out = tmp.join("products");
+    fake_cross_outputs(&cross, &short_head(&repo));
+    let (c, o) = (cross.to_str().unwrap(), out.to_str().unwrap());
+    let run = |os: &str| dist_products(&repo, &["--os", os, "--from", c, "--out", o]);
+    let with_sums = |mut v: Vec<String>| {
+        v.push("SHA256SUMS".to_string());
+        v.sort();
+        v
+    };
+    // built: the three files, with their modes and bytes.
+    fake_windows_z3(&cross, "built\n");
+    for os in ["windows", "all"] {
+        let _ = std::fs::remove_dir_all(&out);
+        let (code, stdout, stderr) = run(os);
+        assert_eq!(code, 0, "{os}: {stderr}");
+        assert!(
+            stdout.contains("==> dist-products: windows: z3 for Windows was built: libexec/z3.exe, share/licenses/z3/LICENSE.txt and share/licenses/z3/PATCHES.txt"),
+            "{os}: {stdout}"
+        );
+        let dir = out.join("windows");
+        assert_eq!(
+            files_under(&dir),
+            with_sums(windows_product_files_with_z3()),
+            "{os}"
+        );
+        check_sums(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for (f, src) in Z3_PRODUCT_FILES {
+                let mode = std::fs::metadata(dir.join(f)).unwrap().permissions().mode();
+                let want = if f.starts_with("libexec/") {
+                    0o755
+                } else {
+                    0o644
+                };
+                assert_eq!(mode & 0o777, want, "{f}");
+                assert_eq!(
+                    std::fs::read_to_string(dir.join(f)).unwrap(),
+                    format!("{src}\n"),
+                    "{f}"
+                );
+            }
+        }
+        if os == "all" {
+            for other in ["linux", "macos"] {
+                assert_eq!(
+                    files_under(&out.join(other)),
+                    with_sums(product_files(other)),
+                    "{other}"
+                );
+            }
+        }
+    }
+    // built without one of its files: refused, named.
+    std::fs::remove_file(cross.join("windows-z3/z3-patches.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    let (code, _, stderr) = run("windows");
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("windows: missing") && stderr.contains("windows-z3/z3-patches.txt"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+    // failed (the log after the first line) and skipped: no z3, and the log
+    // says so; a z3.exe left in windows-z3/ is not taken.
+    for status in ["failed\nerrors:\nx.h:1: error: no member\n", "skipped\n"] {
+        fake_windows_z3(&cross, status);
+        std::fs::write(cross.join("windows-z3/z3.exe"), "stale\n").unwrap();
+        let word = status.lines().next().unwrap();
+        for os in ["windows", "all"] {
+            let _ = std::fs::remove_dir_all(&out);
+            let (code, stdout, stderr) = run(os);
+            assert_eq!(code, 0, "{word} {os}: {stderr}");
+            assert!(
+                stdout.contains(&format!(
+                    "windows: z3 for Windows was not built ({word}): the Windows archive has no z3"
+                )),
+                "{word} {os}: {stdout}"
+            );
+            assert_eq!(
+                files_under(&out.join("windows")),
+                with_sums(product_files("windows")),
+                "{word} {os}"
+            );
+        }
+    }
+    // Any other first line, and no z3-build.txt: refused before any product
+    // is replaced.
+    for (what, status) in [
+        ("an unknown status", Some("done\n")),
+        ("capitals", Some("BUILT\n")),
+        ("a carriage return", Some("built\r\n")),
+        ("an empty file", Some("")),
+        ("no z3-build.txt", None),
+    ] {
+        match status {
+            Some(t) => fake_windows_z3(&cross, t),
+            None => {
+                fake_windows_z3(&cross, "skipped\n");
+                std::fs::remove_file(cross.join("windows-z3/z3-build.txt")).unwrap();
+            }
+        }
+        for os in ["windows", "all"] {
+            std::fs::remove_dir_all(&out).unwrap();
+            for dir in ["linux", "windows", "macos"] {
+                std::fs::create_dir_all(out.join(dir)).unwrap();
+                std::fs::write(out.join(dir).join("stale"), "old").unwrap();
+            }
+            let (code, _, stderr) = run(os);
+            assert_eq!(code, 1, "{what} {os}: {stderr}");
+            assert!(
+                stderr.contains("windows-z3/z3-build.txt is not built, failed or skipped"),
+                "{what} {os}: {stderr}"
+            );
+            for dir in ["linux", "windows", "macos"] {
+                assert_eq!(files_under(&out.join(dir)), ["stale"], "{what} {os}: {dir}");
+            }
+        }
+    }
+    // No windows-z3/ at all: refused with how to make it, for windows and
+    // all, before the commits are read; linux and macos do not need it.
+    std::fs::remove_dir_all(cross.join("windows-z3")).unwrap();
+    for os in ["windows", "all"] {
+        let _ = std::fs::remove_dir_all(&out);
+        let (code, stdout, stderr) = run(os);
+        assert_eq!(code, 1, "{os}: {stderr}");
+        for want in [
+            "dist-products: windows: ",
+            "windows-z3 is missing: make it with scripts/build-cross.sh windows-z3 --out ",
+            "(--z3-windows skip when the Windows archive is to have no z3)",
+            "ci-cross: windows-z3",
+        ] {
+            assert!(stderr.contains(want), "{os}: {want}: {stderr}");
+        }
+        assert!(!stderr.contains("commit.txt"), "{os}: {stderr}");
+        assert!(!stdout.contains("commit.txt"), "{os}: {stdout}");
+        assert!(!out.exists(), "{os}");
+    }
+    for os in ["linux", "macos"] {
+        let (code, _, stderr) = run(os);
+        assert_eq!(code, 0, "{os}: {stderr}");
+    }
 }
 
 /// In both modes the run is refused when a tracked file under
@@ -15791,7 +16019,8 @@ fn dist_products_checks_the_toolchain_before_it_builds_anything() {
 }
 
 /// A `docker` on PATH that logs its arguments and makes what the three
-/// images' `docker cp` would copy out, windows-mingw's `/rt` included.
+/// images' `docker cp` would copy out, windows-mingw's `/rt` included, and
+/// windows-z3's z3-build.txt with `$FAKE_Z3_STATUS` (default `built`).
 fn fake_docker_for_products(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -15818,6 +16047,7 @@ case "$1" in
                 printf x > "$3/x86_64-unknown-linux-gnu/${f}libcirka_rt.a"
             done ;;
         *:/tests-win | *:/sdl3 | *:/moltenvk | *:/maps) mkdir -p "$3" ;;
+        *:/z3-build.txt) printf '%s\n' "${FAKE_Z3_STATUS-built}" > "$3" ;;
         *) printf x > "$3" ;;
     esac ;;
     rm | rmi) ;;
@@ -15839,6 +16069,7 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
     for want in [
         "build linux --out \"$cross/linux\"",
         "build windows-mingw --runtime --out \"$cross/windows-mingw\"",
+        "build windows-z3 --out \"$cross/windows-z3\"",
         "build macos --runtime --sdk open --out \"$cross/macos\"",
         "scripts/build-cross.sh \"$@\"",
         "LC_ALL=C sort",
@@ -15886,25 +16117,27 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
     };
     let (code, stderr, calls) = run(&["--os", "all", "--out", out.to_str().unwrap()]);
     assert_eq!(code, 0, "{stderr}\n{calls:?}");
-    // Three builds of build-cross.sh, each `build`, `create`, the copies,
-    // `rm` and `rmi`; nothing else (no build of the stage `rust`).
+    // Four builds of build-cross.sh (windows is windows-mingw, then z3 for
+    // Windows, R6c), each `build`, `create`, the copies, `rm` and `rmi`;
+    // nothing else (no build of the stage `rust`).
     let groups: Vec<&[String]> = {
         let starts: Vec<usize> = (0..calls.len())
             .filter(|&i| first_word(&calls[i]) == "build")
             .collect();
-        assert_eq!(starts.len(), 3, "{calls:?}");
-        (0..3)
+        assert_eq!(starts.len(), 4, "{calls:?}");
+        (0..4)
             .map(|k| &calls[starts[k]..*starts.get(k + 1).unwrap_or(&calls.len())])
             .collect()
     };
-    for (g, (dockerfile, rt_copies)) in groups.iter().zip([
-        ("docker/Dockerfile.linux ", 0),
-        ("docker/Dockerfile.windows-mingw ", 1),
-        ("docker/Dockerfile.macos ", 1),
+    for (g, (dockerfile, rt_copies, target)) in groups.iter().zip([
+        ("docker/Dockerfile.linux ", 0, "artifact"),
+        ("docker/Dockerfile.windows-mingw ", 1, "artifact"),
+        ("docker/Dockerfile.windows-mingw ", 0, "z3-artifact"),
+        ("docker/Dockerfile.macos ", 1, "artifact"),
     ]) {
         let build = &g[0];
         assert!(build.contains(&format!("-f {dockerfile}")), "{build}");
-        assert!(build.contains("--target artifact"), "{build}");
+        assert!(build.contains(&format!("--target {target} ")), "{build}");
         assert!(!build.contains("--target rust"), "{build}");
         assert_eq!(first_word(&g[1]), "create", "{g:?}");
         let n = g.len();
@@ -15928,22 +16161,30 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
         calls.iter().all(|c| !c.contains("cirka-products")),
         "{calls:?}"
     );
-    // The products are there, for the three systems, complete.
+    // The products are there, for the three systems, complete (the fake z3
+    // for Windows was built: its three files are in the windows product).
     for os in ["linux", "windows", "macos"] {
         let dir = out.join(os);
-        let mut want = product_files(os);
+        let mut want = if os == "windows" {
+            windows_product_files_with_z3()
+        } else {
+            product_files(os)
+        };
         want.push("SHA256SUMS".to_string());
         want.sort();
         assert_eq!(files_under(&dir), want, "{os}");
         check_sums(&dir);
     }
-    // One system: one build.
+    // One system: windows-mingw, then windows-z3.
     let (code, stderr, calls) = run(&["--os", "windows", "--out", out.to_str().unwrap()]);
     assert_eq!(code, 0, "{stderr}");
     let words: Vec<&str> = calls.iter().map(|c| first_word(c)).collect();
     assert_eq!(
         words,
-        ["build", "create", "cp", "cp", "cp", "cp", "cp", "rm", "rmi"],
+        [
+            "build", "create", "cp", "cp", "cp", "cp", "cp", "rm", "rmi", "build", "create", "cp",
+            "cp", "cp", "cp", "rm", "rmi"
+        ],
         "{calls:?}"
     );
     assert!(
@@ -15952,6 +16193,43 @@ fn dist_products_builds_the_three_systems_through_build_cross() {
         calls[0]
     );
     assert!(calls[6].starts_with("cp fakecid:/rt "), "{calls:?}");
+    assert!(calls[9].contains("--target z3-artifact "), "{}", calls[9]);
+    assert!(
+        calls[9].contains("--build-arg Z3_WINDOWS=build "),
+        "{}",
+        calls[9]
+    );
+    // A z3 for Windows that was skipped: the product has no z3.
+    let (code, stdout, calls) = {
+        let _ = std::fs::remove_file(&log);
+        let r = Command::new("bash")
+            .arg(repo.join("scripts/dist-products.sh"))
+            .args(["--os", "windows", "--out", out.to_str().unwrap()])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("GIT_CEILING_DIRECTORIES", repo.parent().unwrap())
+            .env("FAKE_DOCKER_LOG", &log)
+            .env("FAKE_Z3_STATUS", "skipped")
+            .env("PATH", path_with_fake_rust(&repo, Some(&bin)))
+            .output()
+            .unwrap();
+        (
+            r.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&r.stdout).into_owned(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    };
+    assert_eq!(code, 0, "{stdout}\n{calls}");
+    assert!(
+        stdout.contains(
+            "windows: z3 for Windows was not built (skipped): the Windows archive has no z3"
+        ),
+        "{stdout}"
+    );
+    let mut want = product_files("windows");
+    want.push("SHA256SUMS".to_string());
+    want.sort();
+    assert_eq!(files_under(&out.join("windows")), want);
 }
 
 /// The text of `dist-products.sh` runs no `docker` command: only

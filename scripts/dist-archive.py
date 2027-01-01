@@ -73,7 +73,13 @@ What it does, in this order:
      arm64, and -thin of each must be that zip's bin/z3, byte for byte; the two
      LICENSE.txt must be identical, and are copied once. The Windows archive
      takes products/windows/libexec/z3.exe as it is when the product has it
-     (0755), and has no z3 otherwise (the log says so).
+     (0755), and has no z3 otherwise (the log says so); with it, the product's
+     share/licenses/z3/LICENSE.txt and share/licenses/z3/PATCHES.txt (the note
+     on the replacements in z3's source, R6c), which scripts/dist-products.sh
+     arranges, go in like the rest of the product (the log names them). The
+     Windows archive takes no z3 zip, so nothing else writes
+     share/licenses/z3/ in it; scripts/dist-scan.py check 6 requires the two
+     texts with z3.exe and refuses them without it.
   7. The Open SDK (`check_open_sdk`), for the Linux and macOS archives: the
      pinned tar.xz unpacked by `unpack` (links to directories allowed) below
      lib/cirka/sysroot/macos/<its top directory, MacOSX<sdk_version>.sdk>/,
@@ -233,6 +239,7 @@ Z3_BIN = "bin/z3"
 Z3_LICENCE = "LICENSE.txt"
 Z3_DST = "libexec/z3"
 Z3_LICENCE_DST = "share/licenses/z3/LICENSE.txt"
+Z3_TEXT_DIR = "share/licenses/z3"
 WINDOWS_Z3 = "libexec/z3.exe"
 Z3_MACOS = {"x86_64": "macos-x86_64", "arm64": "macos-arm64"}
 LIPO_DEFAULTS = ["llvm-lipo-23", "llvm-lipo"]
@@ -1727,6 +1734,11 @@ def run(args):
                 note(f"windows: {WINDOWS_Z3} from the products")
             else:
                 note("windows: no z3.exe in the products")
+            # Its texts (R6c): z3's licence and the note on the replacements
+            # in its source, as dist-products.sh arranged them.
+            texts = [r for r in rels["windows"] if r.startswith(Z3_TEXT_DIR + "/")]
+            if texts:
+                note(f"windows: {', '.join(texts)} from the products")
 
         # 7. The Open SDK: unpacked, and compared with the two lists.
         sdk = None
