@@ -57,12 +57,16 @@ The checks (the numbers are those of section 10.5):
          strings (runs of at least 4 printable ASCII characters, each
          followed by a NUL byte, at any offset) are checked too, by checks 3
          and 5; the offset is the byte offset in the file. A binary (by its
-         first bytes: ELF, Mach-O thin or fat in either byte order, PE, or
-         an `ar` archive) is searched for the ssh form's case (b) only, in
-         its bytes and in a PE's UTF-16LE strings (cases (a) and (c) match
-         machine code and Objective-C type encodings); every other form
-         applies to it. A text file (and a symlink's target text) gets all
-         three cases. Only the ssh form is exempt under share/licenses/ and
+         first bytes: ELF, Mach-O thin or fat in either byte order with a
+         plausible header (`is_macho`; a Java class file starts with the fat
+         magic and is text), PE, or an `ar` archive) is searched for the ssh
+         form's case (b) only, in its bytes and in a PE's UTF-16LE strings
+         (cases (a) and (c) match machine code and Objective-C type
+         encodings); every other form applies to it. Each member of an `ar`
+         that is not itself a binary (`is_binary_member`: ELF, Mach-O, COFF
+         object, short import object, LLVM bitcode, the symbol and long-name
+         tables) also gets all three cases on its own bytes (`archive member
+         N`). A text file (and a symlink's target text) gets all three cases. Only the ssh form is exempt under share/licenses/ and
          share/examples/. In the archive kinds, three allowances for the z3
          binaries (each match judged alone; every other match of the form
          still fails; the report notes the count, never the text): in
@@ -74,8 +78,9 @@ The checks (the numbers are those of section 10.5):
          (`work/llvm-mingw/llvm-mingw/llvm-project/libcxxabi/src/` and its
          `demangle/`; the assertion strings of the static libc++abi that the
          z3 build links), then one file name ([A-Za-z0-9_.-]+, not `.`, no
-         `..`), then the end of the string (a byte that cannot go on a path,
-         or the end of the file). A file that
+         `..`), then the end of the string (a zero byte, or the end of the
+         file); the byte before the match is a zero byte, or the match is at
+         the start of the file (C strings, as measured in the real file). A file that
          starts with the magic of gzip, zip, xz, bzip2, zstd, 7z, lz4, rar,
          compress or lzip, and an ELF file with a SHF_COMPRESSED section or a
          section named .zdebug*, fail 3: their content cannot be checked. A
@@ -103,8 +108,9 @@ The checks (the numbers are those of section 10.5):
          the name; ASCII, UTF-8 or UTF-16LE, any case) in a member or a PE
          (in the archive kinds, libexec/z3.exe may hold z3's own banner,
          the exact ASCII bytes of src/shell/main.cpp line 78 of the pinned
-         source: each match is judged alone, the banner is noted, any other
-         match fails), and no PE import of VCRUNTIME*, MSVCP* or msvcrt.dll. A GNU `/N`
+         source, followed by a newline, a zero byte or the end of the file:
+         each match is judged alone, the banner is noted, any other match
+         fails), and no PE import of VCRUNTIME*, MSVCP* or msvcrt.dll. A GNU `/N`
          member name with no `//` table, or with an offset past it, fails
          (unreadable member name); a long name ends at the first NUL or at
          `/` and a newline. A thin archive (`!<thin>\n`) fails. The member
@@ -417,7 +423,6 @@ Z3_BINARIES = ("libexec/z3", "libexec/z3.exe")
 _LLVM_MINGW_SRC = b"/" + b"home" + b"/runner/work/llvm-mingw/llvm-mingw/llvm-project/libcxxabi/src/"
 LLVM_MINGW_DIRS = (_LLVM_MINGW_SRC, _LLVM_MINGW_SRC + b"demangle/")
 _FILE_NAME = re.compile(rb"[A-Za-z0-9_.-]+")
-_NAME_GOES_ON = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
 
 # The forms of check 5: each starts at its anchor.
 SECRETS = (
@@ -990,7 +995,11 @@ def llvm_mingw_build_dir(data, start, end):
     """The judge of check 3's home directory path allowance in libexec/z3.exe:
     at the match, exactly one of LLVM_MINGW_DIRS, then one file name
     (`[A-Za-z0-9_.-]+`, not `.` and without `..`), then the end of the string
-    (a byte that cannot go on a path, or the end of the file)."""
+    (a zero byte, or the end of the file). The string starts at the match: the
+    byte before it is a zero byte, or the match is at the start of the file.
+    These are C strings, as measured in the real file."""
+    if start > 0 and data[start - 1] != 0:
+        return False
     for prefix in LLVM_MINGW_DIRS:
         if not data.startswith(prefix, start):
             continue
@@ -1000,7 +1009,7 @@ def llvm_mingw_build_dir(data, start, end):
         name = m.group()
         if name == b"." or b".." in name:
             continue
-        if m.end() >= len(data) or data[m.end()] not in _NAME_GOES_ON:
+        if m.end() >= len(data) or data[m.end()] == 0:
             return True
     return False
 
@@ -1217,29 +1226,88 @@ def is_pe(data):
     return data[pe : pe + 4] == b"PE\0\0"
 
 
-MACHO_MAGICS = (
-    b"\xfe\xed\xfa\xce",  # thin, 32 bit, big-endian
-    b"\xfe\xed\xfa\xcf",  # thin, 64 bit, big-endian
-    b"\xce\xfa\xed\xfe",  # thin, 32 bit, little-endian
-    b"\xcf\xfa\xed\xfe",  # thin, 64 bit, little-endian
-    b"\xca\xfe\xba\xbe",  # fat, 32 bit
-    b"\xca\xfe\xba\xbf",  # fat, 64 bit
-    b"\xbe\xba\xfe\xca",  # fat, 32 bit, little-endian
-    b"\xbf\xba\xfe\xca",  # fat, 64 bit, little-endian
-)
+# The Mach-O magics: thin (32 and 64 bit) and fat (32 and 64 bit), each with the
+# byte order of the file's numbers and the size of its header or table entry.
+MACHO_THIN = {
+    b"\xfe\xed\xfa\xce": (">", 28),  # 32 bit, big-endian
+    b"\xfe\xed\xfa\xcf": (">", 32),  # 64 bit, big-endian
+    b"\xce\xfa\xed\xfe": ("<", 28),  # 32 bit, little-endian
+    b"\xcf\xfa\xed\xfe": ("<", 32),  # 64 bit, little-endian
+}
+MACHO_FAT = {
+    b"\xca\xfe\xba\xbe": (">", 20, False),  # 32 bit
+    b"\xca\xfe\xba\xbf": (">", 32, True),  # 64 bit
+    b"\xbe\xba\xfe\xca": ("<", 20, False),  # 32 bit, little-endian
+    b"\xbf\xba\xfe\xca": ("<", 32, True),  # 64 bit, little-endian
+}
+FAT_ARCH_MAX = 32
+
+
+def is_macho(data):
+    """A Mach-O binary: a magic and a plausible header. Some text files start
+    with the same four bytes (a Java class file starts with the fat magic and
+    has a version of 45 or more where a fat file has its number of slices).
+      thin  at least one load command, and the commands fit in the file after
+            the header;
+      fat   1 to FAT_ARCH_MAX slices, the table fits in the file, and every
+            slice (offset and size) is inside the file."""
+    magic = data[:4]
+    thin = MACHO_THIN.get(magic)
+    if thin is not None:
+        order, size = thin
+        if len(data) < size:
+            return False
+        ncmds, sizeofcmds = struct.unpack_from(order + "II", data, 16)
+        return ncmds >= 1 and sizeofcmds <= len(data) - size
+    fat = MACHO_FAT.get(magic)
+    if fat is None or len(data) < 8:
+        return False
+    order, entry, wide = fat
+    (n,) = struct.unpack_from(order + "I", data, 4)
+    if not 1 <= n <= FAT_ARCH_MAX or 8 + n * entry > len(data):
+        return False
+    for k in range(n):
+        offset, size = struct.unpack_from(order + ("QQ" if wide else "II"), data, 8 + k * entry + 8)
+        if offset + size > len(data):
+            return False
+    return True
 
 
 def is_binary(data):
-    """A binary, by its first bytes: ELF, Mach-O (thin or fat, 32 or 64 bit,
-    either byte order), PE (`is_pe`) or an `ar` archive. Check 3 searches a
-    binary for the ssh form's case (b) only; scripts/dist-local-check.py uses
-    the same test."""
-    return (
-        data[:4] == b"\x7fELF"
-        or data[:4] in MACHO_MAGICS
-        or is_pe(data)
-        or data[:8] == b"!<arch>\n"
-    )
+    """A binary, by its first bytes: ELF, Mach-O (`is_macho`: thin or fat, 32
+    or 64 bit, either byte order, with a plausible header), PE (`is_pe`) or an
+    `ar` archive. Check 3 searches a binary for the ssh form's case (b) only
+    (and each member of an `ar` that is not a binary for all of it);
+    scripts/dist-local-check.py uses the same test."""
+    return data[:4] == b"\x7fELF" or is_macho(data) or is_pe(data) or data[:8] == b"!<arch>\n"
+
+
+# The machines of a COFF object (x86-64, x86, ARM64, ARM64EC, ARM).
+COFF_MACHINES = (0x8664, 0x014C, 0xAA64, 0xA641, 0x01C4)
+# The `ar` members that are tables, not files: the symbol tables (GNU, COFF,
+# BSD) and the long-name table.
+TABLE_MEMBERS = (
+    "/",
+    "//",
+    "/SYM64/",
+    "__.SYMDEF",
+    "__.SYMDEF SORTED",
+    "__.SYMDEF_64",
+    "__.SYMDEF_64 SORTED",
+)
+
+
+def is_binary_member(name, payload):
+    """A member of an `ar` archive that is a binary: ELF, a plausible Mach-O,
+    a COFF object or short import object, LLVM bitcode (plain or in its
+    wrapper), or one of the tables. Any other member is text."""
+    if name in TABLE_MEMBERS:
+        return True
+    if payload[:4] == b"\x7fELF" or is_macho(payload):
+        return True
+    if len(payload) >= 2 and struct.unpack_from("<H", payload, 0)[0] in COFF_MACHINES:
+        return True
+    return payload[:4] in (b"\x00\x00\xff\xff", b"BC\xc0\xde", b"\xde\xc0\x17\x0b")
 
 
 _checker = []
@@ -1299,11 +1367,19 @@ def archive_members(ck, data):
     return out
 
 
+def z3_banner_at(data, start):
+    """The bytes at `start` are exactly z3's banner, and the next byte is a
+    newline, a zero byte or the end of the file (the banner is one string)."""
+    end = start + len(Z3_BANNER)
+    return data.startswith(Z3_BANNER, start) and (end >= len(data) or data[end] in (0x0A, 0))
+
+
 def pe_copyright(rel, data, rep, banner_allowed):
     """Check 4d's copyright string in a PE: the first match fails. With
     `banner_allowed` (libexec/z3.exe of an archive kind) each match is judged
-    alone: one whose bytes are exactly Z3_BANNER is allowed and counted in a
-    note, and the first other one fails."""
+    alone: one whose bytes are exactly Z3_BANNER and then a newline, a zero
+    byte or the end of the file is allowed and counted in a note, and the
+    first other one fails."""
     if not banner_allowed:
         at = find_copyright(data)
         if at is not None:
@@ -1312,7 +1388,7 @@ def pe_copyright(rel, data, rep, banner_allowed):
     bad = None
     n = 0
     for start, _end in find_copyrights(data):
-        if data.startswith(Z3_BANNER, start):
+        if z3_banner_at(data, start):
             n += 1
         elif bad is None:
             bad = start
@@ -1718,6 +1794,24 @@ def check_sdk_licence_copies(tree, entries, seen, rep):
             rep.fail("6", rel, "differs from the Open SDK's own copy")
 
 
+def member_ssh_forms(ck, rel, data, rep):
+    """Check 3 in an `ar` file: each member that is not itself a binary
+    (`is_binary_member`) gets the full ssh form on its own bytes, as a text
+    file does. A file that cannot be read is a failure of check 4d, not
+    repeated here. A finding names the member by its number."""
+    try:
+        members = archive_members(ck, data)
+    except (NameBad, ck.Bad, ValueError, struct.error):
+        return
+    ssh = next(f for f in FORMS if f.label == SSH_LABEL)
+    for i, (name, payload) in enumerate(members, 1):
+        if is_binary_member(name, payload):
+            continue
+        at = ssh.first(payload)
+        if at is not None:
+            rep.fail("3", rel, f"archive member {i}: {SSH_LABEL} at offset {at}")
+
+
 def allowance_notes(rel, allowed, rep):
     """The notes of check 3's allowances in one file (counts, never a text)."""
     n = allowed.get(IPV4_LABEL, 0)
@@ -1829,6 +1923,8 @@ def scan(args):
                 for label, off in wide_forms(data, exempt, SECRETS):
                     rep.fail("5", rel, f"{label} at offset {off}")
             allowance_notes(rel, allowed, rep)
+            if binary and not exempt and data[:8] == b"!<arch>\n":
+                member_ssh_forms(checker(), rel, data, rep)
         if apple is not None and not passes_4b and data and digest in apple:
             rep.fail("4c", rel, "the same bytes as a file of an Apple SDK")
         low = name.lower()

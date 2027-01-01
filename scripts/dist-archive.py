@@ -123,7 +123,7 @@ What it does, in this order:
      SHA-256 and the archive path of every regular file that the archive takes
      from a pinned llvm-mingw release: the `tool`, `lib` and `builtins` files of
      dist/llvm-tools.txt for its host (the Windows builtins are the Linux
-     release's) and the 13 files of the mingw sysroot (its mingwex library
+     release's) and the files of the mingw sysroot (its mingwex library
      without the 10 Cephes members, removed by llvm-mingw's own llvm-ar). The hash is of
      the bytes written into the archive, computed while they are written (the
      finished archive is not read back). Never listed: the products, the
@@ -1679,7 +1679,7 @@ EXTERNAL_HEADER = """\
 #
 # Made by `scripts/dist-archive.py --external-out FILE` from the bytes that it wrote
 # into the archives: the tool, lib and builtins files of dist/llvm-tools.txt, and the
-# 13 files of the mingw sysroot (scripts/build-mingw-layout.sh --sysroot-only;
+# files of the mingw sysroot (scripts/build-mingw-layout.sh --sysroot-only;
 # the mingwex library without its 10 Cephes members). It never lists the products, the
 # licence texts, README.txt, the examples, z3, the Open SDK or links.
 #
@@ -1922,8 +1922,10 @@ def run(args):
             for fname, sha in sums:
                 f.write(f"{sha}  {fname}\n")
         if args.external_out is not None:
-            written.append(args.external_out)
+            # Only a file that this run created is removed on failure: the
+            # path is recorded after the exclusive open has succeeded.
             with open(args.external_out, "x", encoding="utf-8") as f:
+                written.append(args.external_out)
                 f.write(external_text(systems, external))
             note(
                 f"the external list: {sum(len(v) for v in external.values())} files in "

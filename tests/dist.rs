@@ -4565,9 +4565,58 @@ fn binary_ssh_shapes() -> Vec<u8> {
     format!("\0{a}\0 {c} \0").into_bytes()
 }
 
+/// The words of the ssh form's label in the report, joined by the sign that
+/// a line of ours may not hold whole.
+fn ssh_label_parts() -> String {
+    ["user", "host"].join("@")
+}
+
+/// A thin Mach-O with a plausible header (`big`: big-endian numbers, `wide`: 64
+/// bit): one load command of 8 bytes that fits in the file, then `tail`.
+fn macho_thin(big: bool, wide: bool, tail: &[u8]) -> Vec<u8> {
+    let magic: [u8; 4] = match (big, wide) {
+        (true, false) => [0xfe, 0xed, 0xfa, 0xce],
+        (true, true) => [0xfe, 0xed, 0xfa, 0xcf],
+        (false, false) => [0xce, 0xfa, 0xed, 0xfe],
+        (false, true) => [0xcf, 0xfa, 0xed, 0xfe],
+    };
+    let word = |n: u32| {
+        if big {
+            n.to_be_bytes()
+        } else {
+            n.to_le_bytes()
+        }
+    };
+    let mut v = magic.to_vec();
+    // cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, (reserved)
+    for n in [7u32, 3, 2, 1, 8, 0] {
+        v.extend(word(n));
+    }
+    if wide {
+        v.extend(word(0));
+    }
+    v.extend([0u8; 8]);
+    v.extend_from_slice(tail);
+    v
+}
+
+/// A fat Mach-O (32 bit, big-endian) that says it has `n_arch` slices; with
+/// one, its slice is `tail`, inside the file.
+fn macho_fat(n_arch: u32, tail: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xca, 0xfe, 0xba, 0xbe];
+    v.extend(n_arch.to_be_bytes());
+    // cputype, cpusubtype, offset (8 + 20), size, align
+    for n in [7u32, 3, 28, tail.len() as u32, 0] {
+        v.extend(n.to_be_bytes());
+    }
+    v.extend_from_slice(tail);
+    v
+}
+
 /// A binary of one kind that check 3 knows by its first bytes at `rel`, with
-/// `tail` at its end: `elf` and `pe` from the helper, the Mach-O magics (thin in
-/// both byte orders, fat), and an `ar` archive whose one member is `tail`.
+/// `tail` at its end: `elf` and `pe` from the helper, the Mach-O kinds (thin, in
+/// both byte orders and both widths, and fat, each with a plausible header),
+/// and an `ar` archive whose one member is an ELF file with `tail` at its end.
 fn put_binary(c: &Case, kind: &str, rel: &str, tail: &[u8]) {
     let mut bytes: Vec<u8> = match kind {
         "elf" => {
@@ -4578,11 +4627,15 @@ fn put_binary(c: &Case, kind: &str, rel: &str, tail: &[u8]) {
             c.pe(rel, &["KERNEL32.dll"]);
             std::fs::read(c.path(rel)).unwrap()
         }
-        "macho-be" => [vec![0xfe, 0xed, 0xfa, 0xcf], vec![0u8; 28]].concat(),
-        "macho-le" => [vec![0xcf, 0xfa, 0xed, 0xfe], vec![0u8; 28]].concat(),
-        "macho-fat" => [vec![0xca, 0xfe, 0xba, 0xbe], vec![0u8; 28]].concat(),
+        "macho-be" => macho_thin(true, true, &[]),
+        "macho-le" => macho_thin(false, true, &[]),
+        "macho-be32" => macho_thin(true, false, &[]),
+        "macho-le32" => macho_thin(false, false, &[]),
+        "macho-fat" => macho_fat(1, b"slice of the fat file"),
         "ar" => {
-            c.put(rel, &ar_raw(&[("x.o", tail)]));
+            c.elf(rel, &["GLIBC_2.2.5"]);
+            let elf = [std::fs::read(c.path(rel)).unwrap(), tail.to_vec()].concat();
+            c.put(rel, &ar_raw(&[("x.o", elf.as_slice())]));
             return;
         }
         other => panic!("no binary kind {other}"),
@@ -4606,7 +4659,16 @@ fn wide_between_zeros(text: &str) -> Vec<u8> {
 
 #[test]
 fn scan_searches_binaries_for_the_ssh_forms_case_b_only() {
-    for kind in ["elf", "macho-be", "macho-le", "macho-fat", "pe", "ar"] {
+    for kind in [
+        "elf",
+        "macho-be",
+        "macho-le",
+        "macho-be32",
+        "macho-le32",
+        "macho-fat",
+        "pe",
+        "ar",
+    ] {
         // Cases (a) and (c) in a binary pass, and the report names the rule.
         let c = Case::new();
         put_binary(&c, kind, "bin/tool", &binary_ssh_shapes());
@@ -4672,6 +4734,134 @@ fn scan_searches_binaries_for_the_ssh_forms_case_b_only() {
         "{}",
         out.stdout
     );
+}
+
+#[test]
+fn scan_takes_a_file_with_a_mach_o_magic_and_no_plausible_header_for_text() {
+    let shapes = binary_ssh_shapes();
+    let fails_as_text = |name: &str, bytes: &[u8]| {
+        let c = Case::new();
+        c.put("bin/tool", bytes);
+        let out = c.run();
+        assert_scan_fails(&out, "3", "bin/tool");
+        let want = format!("FAIL 3 bin/tool: ssh {} form at offset ", ssh_label_parts());
+        assert!(out.stdout.contains(&want), "{name}:\n{}", out.stdout);
+    };
+    // A file that starts with any of the eight magics and holds a case (a) line
+    // is a text file: all three cases apply.
+    let magics: [[u8; 4]; 8] = [
+        [0xfe, 0xed, 0xfa, 0xce],
+        [0xfe, 0xed, 0xfa, 0xcf],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xcf, 0xfa, 0xed, 0xfe],
+        [0xca, 0xfe, 0xba, 0xbe],
+        [0xca, 0xfe, 0xba, 0xbf],
+        [0xbe, 0xba, 0xfe, 0xca],
+        [0xbf, 0xba, 0xfe, 0xca],
+    ];
+    for magic in magics {
+        fails_as_text(
+            "a magic and nothing else",
+            &[magic.to_vec(), b"\n".to_vec(), shapes.clone()].concat(),
+        );
+    }
+    // A Java class file starts with the fat magic; its version (52) stands where
+    // a fat file has its number of slices.
+    let java = [vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52], shapes.clone()].concat();
+    fails_as_text("a class file", &java);
+    // A fat header that says 52 slices, or none.
+    fails_as_text("52 slices", &macho_fat(52, &shapes));
+    fails_as_text("no slice", &macho_fat(0, &shapes));
+    // A thin header without a load command, or with commands that do not fit.
+    let mut none = macho_thin(false, true, &shapes);
+    none[16..20].copy_from_slice(&0u32.to_le_bytes());
+    fails_as_text("no load command", &none);
+    let mut cmds = macho_thin(false, true, &shapes);
+    cmds[20..24].copy_from_slice(&1_000_000u32.to_le_bytes());
+    fails_as_text("commands that do not fit", &cmds);
+    // A fat file whose slice runs past the end of the file.
+    let mut past = macho_fat(1, &shapes);
+    past[16..20].copy_from_slice(&1_000_000u32.to_be_bytes());
+    fails_as_text("a slice past the end", &past);
+    // A plausible thin Mach-O and a plausible fat one holding case (a) pass.
+    for bytes in [
+        macho_thin(true, true, &shapes),
+        macho_thin(false, false, &shapes),
+        macho_fat(1, &shapes),
+    ] {
+        let c = Case::new();
+        c.put("bin/tool", &bytes);
+        assert_scan_passes(&c.run());
+    }
+}
+
+#[test]
+fn scan_gives_each_text_member_of_an_ar_the_full_ssh_form() {
+    let shapes = binary_ssh_shapes();
+    let with = |head: &[u8]| [head.to_vec(), vec![0u8; 16], shapes.clone()].concat();
+    // A member that is an ELF file, a COFF object (x86-64, x86, ARM64, ARM64EC
+    // and ARM), a short import object or LLVM bitcode (plain and wrapped) is a
+    // binary: cases (a) and (c) pass in it.
+    let binaries = [
+        with(b"\x7fELF"),
+        with(&[0x64, 0x86]),
+        with(&[0x4c, 0x01]),
+        with(&[0x64, 0xaa]),
+        with(&[0x41, 0xa6]),
+        with(&[0xc4, 0x01]),
+        with(&[0, 0, 0xff, 0xff]),
+        with(b"BC\xc0\xde"),
+        with(&[0xde, 0xc0, 0x17, 0x0b]),
+        macho_thin(false, true, &shapes),
+    ];
+    for member in &binaries {
+        let c = Case::new();
+        c.put("lib/libx.a", &ar_raw(&[("x.o", member.as_slice())]));
+        assert_scan_passes(&c.run());
+    }
+    // The symbol tables and the long-name table are binary members too, in the
+    // GNU form and in the BSD form (a long name in the payload).
+    let bsd = [b"__.SYMDEF\0\0\0".to_vec(), shapes.clone()].concat();
+    let c = Case::new();
+    c.put(
+        "lib/libx.a",
+        &ar_raw(&[
+            ("/", shapes.as_slice()),
+            ("#1/12", bsd.as_slice()),
+            ("x.o", binaries[0].as_slice()),
+        ]),
+    );
+    assert_scan_passes(&c.run());
+    // Any other member is text: the same bytes fail once, naming the member by
+    // its number and never printing the text.
+    let text = [b"a text member\n".to_vec(), shapes.clone()].concat();
+    let c = Case::new();
+    c.put(
+        "lib/libx.a",
+        &ar_raw(&[("x.o", binaries[0].as_slice()), ("y.o", text.as_slice())]),
+    );
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/libx.a");
+    let fails = fail_lines(&out);
+    assert_eq!(fails.len(), 1, "{}", out.stdout);
+    let want = format!(
+        "FAIL 3 lib/libx.a: archive member 2: ssh {} form at offset ",
+        ssh_label_parts()
+    );
+    assert!(fails[0].starts_with(&want), "{}", fails[0]);
+    assert!(!out.stdout.contains("deploy"), "{}", out.stdout);
+    // A case (b) shape in a text member fails too.
+    let b = format!("a text member\n{}\n", ssh_form_without_a_dot());
+    let c = Case::new();
+    c.put("lib/libx.a", &ar_raw(&[("y.o", b.as_bytes())]));
+    assert_scan_fails(&c.run(), "3", "lib/libx.a");
+    // An examples file is exempt from the ssh form, members included.
+    let c = Case::new();
+    c.put(
+        "share/examples/libx.a",
+        &ar_raw(&[("y.o", text.as_slice())]),
+    );
+    assert_scan_passes(&c.run());
 }
 
 #[test]
@@ -4963,11 +5153,26 @@ fn scan_allows_z3s_own_banner_in_libexec_z3_exe_only() {
     c.kind = "windows";
     put_pe(&c, "bin/tool.exe", &["KERNEL32.dll"], &with(&banner));
     assert_scan_fails(&c.run(), "4d", "bin/tool.exe");
-    // A banner that differs in one character fails; so does the banner as
-    // UTF-16LE (the allowance is for the exact ASCII bytes).
+    // The banner is one string: a zero byte, a newline or the end of the file
+    // after it passes.
+    for tail in [
+        format!("\0]. {banner}\0").into_bytes(),
+        format!("\0]. {banner}").into_bytes(),
+    ] {
+        let mut c = Case::new();
+        c.kind = "windows";
+        z3_texts(&c, true);
+        put_pe(&c, "libexec/z3.exe", &["KERNEL32.dll"], &tail);
+        assert_scan_passes(&c.run());
+    }
+    // A banner that differs in one character fails, and so does one that is
+    // followed by anything else (`x`, a space); so does the banner as UTF-16LE
+    // (the allowance is for the exact ASCII bytes).
     for tail in [
         with(&z3_banner("2017", "(C)")),
         with(&z3_banner("2016", "(c)")),
+        format!("\0]. {banner}x\0").into_bytes(),
+        format!("\0]. {banner} \0").into_bytes(),
         wide_between_zeros(&banner),
     ] {
         let mut c = Case::new();
@@ -5047,8 +5252,10 @@ fn scan_allows_file_names_in_llvm_mingws_build_directory_in_libexec_z3_exe_only(
         &out,
         "note 3 libexec/z3.exe: 2 home-directory-path matches are file names in llvm-mingw's build directory (allowed)",
     );
-    // A third string under another home directory fails, once, naming the file.
-    let third = [two.clone(), format!("\0{}\0", home_path()).into_bytes()].concat();
+    // A third string under another user's home directory fails, once, naming
+    // the file.
+    let other = ["", "home", "otheruser", "work"].join("/");
+    let third = [two.clone(), format!("\0{other}\0").into_bytes()].concat();
     let out = z3_exe_case(&third).run();
     assert_scan_fails(&out, "3", "libexec/z3.exe");
     let fails = fail_lines(&out);
@@ -5063,10 +5270,17 @@ fn scan_allows_file_names_in_llvm_mingws_build_directory_in_libexec_z3_exe_only(
     c.kind = "windows";
     put_pe(&c, "bin/tool.exe", &["KERNEL32.dll"], &two);
     assert_scan_fails(&c.run(), "3", "bin/tool.exe");
-    // Another user name, a deeper path after either directory, and a name with
-    // `..` fail.
+    // Another user name, a deeper path after either directory, a name with
+    // `..`, a name that is followed by a space or by anything but the zero byte
+    // that ends the string, and a string that does not start right after a zero
+    // byte (`/opt` in front) fail.
     let demangle = format!("{src}demangle/");
     for tail in [
+        format!("\0{src}cxa_demangle.cpp x\0").into_bytes(),
+        format!("\0{src}cxa_demangle.cpp\n\0").into_bytes(),
+        format!("\0/opt{src}cxa_demangle.cpp\0").into_bytes(),
+        format!("\0x{src}cxa_demangle.cpp\0").into_bytes(),
+        format!(" {src}cxa_demangle.cpp\0").into_bytes(),
         c_strings(&llvm_mingw_src("runnerx"), &["cxa_demangle.cpp"]),
         c_strings(&src, &["x/y.cpp"]),
         c_strings(&demangle, &["sub/x.h"]),
@@ -7328,6 +7542,45 @@ fn archives_write_the_external_list_to_a_new_file_outside_the_output() {
     );
 }
 
+#[test]
+fn archives_refuse_an_unclear_external_list_and_a_list_inside_the_output() {
+    // A products tree that also holds a path of the pinned llvm-mingw release is
+    // refused with the named line, exit 1, and neither the archives nor the
+    // list are left.
+    let case = ArchiveCase::new("arch-external-clash");
+    let list = case.dir.join("external.files.sha256");
+    let clash = "libexec/llvm/bin/llvm-nm";
+    let product = case.products().join("linux").join(clash);
+    std::fs::create_dir_all(product.parent().unwrap()).unwrap();
+    std::fs::write(&product, b"a product\n").unwrap();
+    archive_input(&["sums", case.products().join("linux").to_str().unwrap()]);
+    let err = case.fails(
+        1,
+        &["--os", "linux", "--external-out", list.to_str().unwrap()],
+    );
+    assert!(
+        err.contains(&format!(
+            "{clash} comes from the pinned llvm-mingw release and from the products"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("the external list (--external-out) cannot tell which"),
+        "{err}"
+    );
+    assert!(!list.exists(), "the list was left");
+    // --external-out below --out is a usage error (exit 2), and nothing is
+    // written.
+    let case = ArchiveCase::new("arch-external-in-out");
+    std::fs::create_dir(case.dir.join("out")).unwrap();
+    let inside = case.dir.join("out").join("external.files.sha256");
+    let r = case.run("out", &["--external-out", inside.to_str().unwrap()]);
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("is inside --out "), "{}", r.stderr);
+    assert!(!inside.exists(), "the list was written");
+    assert_eq!(std::fs::read_dir(case.dir.join("out")).unwrap().count(), 0);
+}
+
 // ---- z3 and the Open SDK in the archives (FEAT-0347, unit R5b1) ----
 
 /// The SHA-256 of `member` (below the top directory) of one of the case's
@@ -8632,8 +8885,9 @@ fn scan_archives_reads_the_z3_version_of_the_two_pinned_z3_groups() {
 
 // ---- FEAT-0347 R7b1: scripts/dist-local-check.py, the count-only check of the remote values ----
 //
-// The env file is a fake of the tests (never the real .env): short and long fake
-// values, one with backslashes, an empty one, and keys that the check ignores.
+// The env file is a fake of the tests (never the real .env): fake values (one
+// that fills a string by itself, and one that does not), one with backslashes, an
+// empty one, and keys that the check ignores.
 
 const LOCAL_ENV: &str = r#"# a fake env file of the tests: no real value
 CIRKA_UID=1000
@@ -8682,6 +8936,11 @@ impl LocalCase {
         std::fs::create_dir_all(dir.join("tree").join(LOCAL_TOP)).unwrap();
         std::fs::write(dir.join("fake.env"), LOCAL_ENV).unwrap();
         LocalCase { dir }
+    }
+
+    /// Gives the check another fake env file.
+    fn set_env(&self, text: &str) {
+        std::fs::write(self.dir.join("fake.env"), text).unwrap();
     }
 
     /// The argument: the directory that the archive was unpacked into.
@@ -8879,7 +9138,7 @@ fn local_check_tolerates_a_match_outside_strings_in_pinned_files_and_z3_only() {
     c.put("lib/pinned.so", &changed);
     assert_local_counts(&c.run(&["--pinned", list.to_str().unwrap()]), [1, 0, 0], 0);
     // A value that fills a string by itself counts in a pinned file too.
-    let c = LocalCase::new("local-pinned-long");
+    let c = LocalCase::new("local-pinned-fills-a-string");
     let elf = c.binary("elf", b"\0fakeworkdirname\0");
     c.put("lib/pinned.so", &elf);
     let list = c.pinned("lib/pinned.so", &elf);
@@ -8970,6 +9229,140 @@ fn local_check_gives_an_archive_and_its_unpacked_directory_the_same_counts() {
         "{}",
         out.stdout
     );
+}
+
+#[test]
+fn local_check_searches_every_value_given_for_a_key() {
+    let c = LocalCase::new("local-every-value");
+    // A key given with a value and then empty keeps the value; a key given with
+    // two values finds a file that holds either; an inline comment is cut off
+    // (after the quotes too); a key that is empty on every line is not searched.
+    c.set_env(
+        "CIRKA_REMOTE_A_HOST=firstvalx\n\
+         CIRKA_REMOTE_A_HOST=\n\
+         CIRKA_REMOTE_B_HOST=alphavalx\n\
+         CIRKA_REMOTE_B_HOST=betavalx\n\
+         CIRKA_REMOTE_C_HOST=notevalx # a note\n\
+         CIRKA_REMOTE_D_HOST=\"quotvalx\" # a note\n\
+         CIRKA_REMOTE_E_HOST=\n\
+         CIRKA_REMOTE_E_HOST=\n",
+    );
+    c.put("share/a.txt", b"firstvalx\n");
+    c.put("share/b1.txt", b"alphavalx\n");
+    c.put("share/b2.txt", b"betavalx\n");
+    c.put("share/c.txt", b"notevalx\n");
+    c.put("share/d.txt", b"quotvalx\n");
+    c.put("share/e.txt", b"nothing\n");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_A_HOST: 1 files\n\
+         CIRKA_REMOTE_B_HOST: 2 files\n\
+         CIRKA_REMOTE_C_HOST: 1 files\n\
+         CIRKA_REMOTE_D_HOST: 1 files\n\
+         CIRKA_REMOTE_E_HOST: empty, not searched\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 6 files, 8 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.is_empty(), "{}", out.stderr);
+}
+
+#[test]
+fn local_check_finds_a_value_with_slashes_written_with_backslashes() {
+    let c = LocalCase::new("local-slashes");
+    c.set_env("CIRKA_REMOTE_MAC_WORKDIR=/srv/fakework/dir\n");
+    // As given, with each slash turned into a backslash, and into two.
+    c.put("share/s1.txt", b"cd /srv/fakework/dir\n");
+    c.put("share/s2.txt", br"cd \srv\fakework\dir");
+    c.put("share/s3.txt", br#"p = "\\srv\\fakework\\dir""#);
+    // A mix of the two kinds of separator is none of the forms.
+    c.put("share/s4.txt", br"cd \srv/fakework\dir");
+    let out = c.run(&[]);
+    assert_eq!(
+        out.stdout,
+        "CIRKA_REMOTE_MAC_WORKDIR: 3 files\n\
+         binary data outside strings in pinned files and z3: 0 files\n\
+         checked: 4 files, 6 entries in 1 arguments\n"
+    );
+    assert_eq!(out.code, 1);
+}
+
+/// Writes a tar.gz or a zip with the fake value (argv[3]) in the metadata that
+/// `argv[1]` names, and nowhere else: each of the three members is `x`.
+///   tar: `tar-uname`, `tar-gname`, `tar-pax` (a PAX `comment` of one member),
+///        `tar-global` (a global PAX header), `tar-all` (each of the first
+///        three in another member), `tar-clean`;
+///   zip: `zip-comment` (the archive comment), `zip-entry` (an entry's comment),
+///        `zip-extra` (an entry's extra field), `zip-all`, `zip-clean`.
+const LOCAL_META: &str = r#"
+import io, struct, sys, tarfile, zipfile
+mode, out, value = sys.argv[1:4]
+note = "see " + value + " here"
+names = ["top/a", "top/b", "top/c"]
+if mode.startswith("tar"):
+    kinds = {
+        "tar-uname": ["uname"], "tar-gname": ["gname"], "tar-pax": ["pax"],
+        "tar-all": ["uname", "gname", "pax"], "tar-global": [], "tar-clean": [],
+    }[mode]
+    glob = {"comment": note} if mode == "tar-global" else None
+    with tarfile.open(out, "w:gz", format=tarfile.PAX_FORMAT, pax_headers=glob) as t:
+        for i, name in enumerate(names):
+            ti = tarfile.TarInfo(name)
+            ti.size = 2
+            kind = kinds[i] if i < len(kinds) else None
+            if kind == "uname":
+                ti.uname = note
+            if kind == "gname":
+                ti.gname = note
+            if kind == "pax":
+                ti.pax_headers = {"comment": note}
+            t.addfile(ti, io.BytesIO(b"x\n"))
+else:
+    with zipfile.ZipFile(out, "w") as z:
+        if mode in ("zip-comment", "zip-all"):
+            z.comment = note.encode()
+        for i, name in enumerate(names):
+            zi = zipfile.ZipInfo(name)
+            if mode in ("zip-entry", "zip-all") and i == 0:
+                zi.comment = note.encode()
+            if mode in ("zip-extra", "zip-all") and i == 1:
+                zi.extra = b"\x99\x99" + struct.pack("<H", len(note)) + note.encode()
+            z.writestr(zi, b"x\n")
+"#;
+
+#[test]
+fn local_check_searches_the_metadata_of_archives() {
+    let c = LocalCase::new("local-meta");
+    let env = c.dir.join("fake.env");
+    for (mode, file, count) in [
+        ("tar-uname", "m.tar.gz", 1),
+        ("tar-gname", "m.tar.gz", 1),
+        ("tar-pax", "m.tar.gz", 1),
+        ("tar-all", "m.tar.gz", 3),
+        // A global PAX header counts one file for the archive, not one per member.
+        ("tar-global", "m.tar.gz", 1),
+        ("tar-clean", "m.tar.gz", 0),
+        ("zip-comment", "m.zip", 1),
+        ("zip-entry", "m.zip", 1),
+        ("zip-extra", "m.zip", 1),
+        ("zip-all", "m.zip", 3),
+        ("zip-clean", "m.zip", 0),
+    ] {
+        let archive = c.dir.join(file);
+        let r = py_check(LOCAL_META, &[mode, archive.to_str().unwrap(), "qzxw"]);
+        assert_eq!(r.code, 0, "{mode}: {}", r.stderr);
+        let out = local_check(&["--env", env.to_str().unwrap(), archive.to_str().unwrap()]);
+        assert_local_counts(&out, [count, 0, 0], 0);
+        assert!(
+            out.stdout
+                .trim_end()
+                .ends_with("checked: 3 files, 3 entries in 1 arguments"),
+            "{mode}: {}",
+            out.stdout
+        );
+        std::fs::remove_file(&archive).unwrap();
+    }
 }
 
 #[test]

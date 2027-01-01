@@ -10,19 +10,31 @@ to publish, before they are published (R8's runbook calls it). CI never runs it
 with real values: the tests give it a fake env file.
 
 The values. From the env file, only the keys that start with CIRKA_REMOTE_, in
-the file's order: `KEY=VALUE` lines, with one pair of surrounding quotes
-stripped from the value; comments, blank lines and other keys are ignored.
+the order of their first line: `KEY=VALUE` lines (an `export ` in front is
+dropped), with one pair of surrounding quotes stripped from the value;
+comments, blank lines and other keys are ignored. A key may be given on several
+lines: every distinct non-empty value of every line is searched, not only the
+last. A value with a trailing inline comment (white space, then `#`) is also
+searched with the comment cut off. This is what the script does; it does not
+claim to read the file as scripts/env.sh does.
 
 What is searched: every regular file of each argument, and every entry's path.
 An argument is an archive (.tar.xz, .tar.gz, .zip), read in memory, or an
 unpacked directory, walked without following links. A link's target text is
-searched as text.
+searched as text. The metadata of an archive is searched as text too: of a tar
+member its user and group names and every key and value of its PAX headers (the
+global ones count once for the archive); of a zip the archive comment and each
+entry's comment and extra field. A match in a member's metadata counts that
+member as a file; a match in the zip's archive comment or in the tar's global
+PAX headers counts one file for the archive. An unpacked directory has none.
 
 A match: the value, case-insensitively, as a whole token (the character before
 and the character after, where there is one, is not an ASCII letter or digit);
 in a file's bytes as UTF-8 and as UTF-16LE, and in an entry's path; for a value
 with backslashes, also with each backslash turned into a slash, and with each
-backslash doubled (escaped strings). One rule for every value, whatever it is.
+backslash doubled (escaped strings); for a value with slashes, also with each
+slash turned into a backslash, and with each slash doubled into two backslashes.
+One rule for every value, whatever it is.
 
 Three kinds of file. A binary is recognised by its first bytes, with the test
 of scripts/dist-scan.py (`is_binary`: ELF, Mach-O, PE, ar).
@@ -48,7 +60,8 @@ tolerant binary (a coincidence of the bytes of upstream machine code or data);
 it is counted on the binary-data line.
 
 Output, and nothing else: one line per key, `<KEY>: <n> files` (the entries
-with a failing match of that key), or `<KEY>: empty, not searched`; then
+with a failing match of any value of that key), or `<KEY>: empty, not searched`
+(every line for the key is empty); then
 `binary data outside strings in pinned files and z3: <b> files` (the tolerant
 binaries with a match of any value outside strings; not a failure); then
 `checked: <files> files, <entries> entries in <k> arguments`. It never prints a
@@ -110,9 +123,25 @@ def dist_scan():
 # ------------------------------------------------------------------ inputs
 
 
+def unquote(value):
+    """One pair of surrounding quotes stripped."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def cut_comment(value):
+    """`value` with a trailing inline comment removed: cut at the first white
+    space that is followed by `#`, then stripped."""
+    m = re.search(r"\s#", value)
+    return value if m is None else value[: m.start()].strip()
+
+
 def read_env(path):
-    """[(key, value)] of the CIRKA_REMOTE_ keys, in the file's order (a key
-    given twice keeps its first place and its last value)."""
+    """[(key, [value, ...])] of the CIRKA_REMOTE_ keys, in the order of their
+    first line. The values of a key are every distinct non-empty value that a
+    line gives it, as given and (when that differs) with its trailing inline
+    comment cut off; the list is empty when every line for the key is empty."""
     try:
         with open(path, "rb") as f:
             text = f.read().decode("utf-8")
@@ -120,8 +149,8 @@ def read_env(path):
         raise Usage("--env: the file cannot be read as UTF-8 text")
     values = {}
     for raw in text.split("\n"):
-        # As scripts/env.sh reads the file: leading white space and `export `
-        # dropped, the key up to the first `=`, the value after it.
+        # Leading white space and `export ` dropped, the key up to the first
+        # `=`, the value after it.
         line = raw.lstrip()
         if line == "" or line.startswith("#"):
             continue
@@ -130,11 +159,12 @@ def read_env(path):
         key, sep, value = line.partition("=")
         if not sep or whole(r"[A-Za-z0-9_]+", key) is None or not key.startswith(KEY_PREFIX):
             continue
+        given = values.setdefault(key, {})
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        values[key] = value
-    return list(values.items())
+        for v in (unquote(value), unquote(cut_comment(value))):
+            if v != "":
+                given[v] = None
+    return [(key, list(given)) for key, given in values.items()]
 
 
 def read_pinned(path, n):
@@ -194,45 +224,69 @@ def parse_args(argv):
 
 class Entry:
     """One entry of an argument: its path (relative, `/`-separated), its kind
-    (dir, file, link, other) and its data (the bytes of a file, the target
-    text of a link as UTF-8 bytes)."""
+    (dir, file, link, other), its data (the bytes of a file, the target text of
+    a link as UTF-8 bytes) and its metadata (the texts that an archive holds
+    about it besides its path and data; empty for a directory's entry)."""
 
-    __slots__ = ("path", "kind", "data")
+    __slots__ = ("path", "kind", "data", "meta")
 
-    def __init__(self, path, kind, data=b""):
+    def __init__(self, path, kind, data=b"", meta=()):
         self.path = path
         self.kind = kind
         self.data = data
+        self.meta = meta
 
 
-def archive_entries(path, n):
-    """The entries of an archive, read in memory."""
+def text_bytes(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+def tar_meta(m, global_headers):
+    """The metadata of a tar member: its user and group names and every key
+    and value of its PAX headers, apart from the global ones (tarfile merges
+    those into each member; they count once for the archive)."""
+    out = [text_bytes(m.uname or ""), text_bytes(m.gname or "")]
+    for key, value in m.pax_headers.items():
+        if global_headers.get(key) != value:
+            out += [text_bytes(str(key)), text_bytes(str(value))]
+    return out
+
+
+def archive_entries(path, n, archive_meta):
+    """The entries of an archive, read in memory. The metadata of the archive
+    itself (a zip's comment, a tar's global PAX headers) is appended to
+    `archive_meta`, complete once the entries have been read."""
     low = path.lower()
     try:
         if low.endswith(".zip"):
             with zipfile.ZipFile(path) as z:
+                archive_meta.append(z.comment)
                 for info in z.infolist():
                     name = info.filename.rstrip("/")
+                    meta = (info.comment, info.extra)
                     if info.is_dir():
-                        yield Entry(name, "dir")
+                        yield Entry(name, "dir", b"", meta)
                     elif stat.S_ISLNK(info.external_attr >> 16):
-                        yield Entry(name, "link", z.read(info))
+                        yield Entry(name, "link", z.read(info), meta)
                     else:
-                        yield Entry(name, "file", z.read(info))
+                        yield Entry(name, "file", z.read(info), meta)
             return
         mode = "r:xz" if low.endswith(".tar.xz") else "r:gz"
         with tarfile.open(path, mode) as t:
             for m in t:
                 name = m.name.rstrip("/")
+                meta = tar_meta(m, t.pax_headers)
                 if m.isdir():
-                    yield Entry(name, "dir")
+                    yield Entry(name, "dir", b"", meta)
                 elif m.issym() or m.islnk():
-                    yield Entry(name, "link", m.linkname.encode("utf-8", "surrogateescape"))
+                    yield Entry(name, "link", text_bytes(m.linkname), meta)
                 elif m.isreg():
                     f = t.extractfile(m)
-                    yield Entry(name, "file", f.read() if f is not None else b"")
+                    yield Entry(name, "file", f.read() if f is not None else b"", meta)
                 else:
-                    yield Entry(name, "other")
+                    yield Entry(name, "other", b"", meta)
+            for key, value in t.pax_headers.items():
+                archive_meta.extend((text_bytes(str(key)), text_bytes(str(value))))
     except Exception:  # a corrupt or unreadable archive: never a traceback
         raise Usage(f"argument {n}: the archive cannot be read")
 
@@ -265,12 +319,12 @@ def dir_entries(root, n):
                 raise Usage(f"argument {n}: an entry of it cannot be read")
 
 
-def entries_of(target, n):
+def entries_of(target, n, archive_meta):
     low = target.lower()
     if os.path.isdir(target) and not os.path.islink(target):
         return dir_entries(target, n)
     if low.endswith((".tar.xz", ".tar.gz", ".zip")) and os.path.isfile(target):
-        return archive_entries(target, n)
+        return archive_entries(target, n, archive_meta)
     raise Usage(f"argument {n}: not an archive (.tar.xz, .tar.gz, .zip) or a directory")
 
 
@@ -278,12 +332,17 @@ def entries_of(target, n):
 
 
 class Value:
-    """One value: its needles, lower-cased bytes, with their encodings."""
+    """The values of one key: their needles, lower-cased bytes, with their
+    encodings."""
 
-    def __init__(self, text):
-        forms = [text]
-        if "\\" in text:
-            forms += [text.replace("\\", "/"), text.replace("\\", "\\\\")]
+    def __init__(self, texts):
+        forms = []
+        for text in texts:
+            forms.append(text)
+            if "\\" in text:
+                forms += [text.replace("\\", "/"), text.replace("\\", "\\\\")]
+            if "/" in text:
+                forms += [text.replace("/", "\\"), text.replace("/", "\\\\")]
         self.narrow = []
         self.wide = []
         for f in dict.fromkeys(forms):
@@ -393,19 +452,20 @@ def run(argv):
     for i, p in enumerate(pinned_lists, 1):
         pinned |= read_pinned(p, i)
     is_binary = dist_scan().is_binary
-    searched = [(key, Value(v)) for key, v in values if v != ""]
-    counts = {key: 0 for key, v in values if v != ""}
+    searched = [(key, Value(v)) for key, v in values if v]
+    counts = {key: 0 for key, v in values if v}
     binary_data = 0
     files = 0
     entries = 0
     for n, target in enumerate(targets, 1):
-        for e in entries_of(target, n):
+        archive_meta = []
+        for e in entries_of(target, n, archive_meta):
             entries += 1
             hit = set()
             outside_any = False
             path = e.path.encode("utf-8", "surrogateescape")
             for key, value in searched:
-                if text_result(path, value):
+                if text_result(path, value) or any(text_result(t, value) for t in e.meta):
                     hit.add(key)
             if e.kind == "link":
                 for key, value in searched:
@@ -427,9 +487,13 @@ def run(argv):
                 counts[key] += 1
             if outside_any:
                 binary_data += 1
+        # The archive's own metadata, known once its entries have been read.
+        for key, value in searched:
+            if any(text_result(t, value) for t in archive_meta):
+                counts[key] += 1
     out = []
     for key, v in values:
-        out.append(f"{key}: empty, not searched" if v == "" else f"{key}: {counts[key]} files")
+        out.append(f"{key}: {counts[key]} files" if v else f"{key}: empty, not searched")
     out.append(f"binary data outside strings in pinned files and z3: {binary_data} files")
     out.append(f"checked: {files} files, {entries} entries in {len(targets)} arguments")
     print("\n".join(out))
