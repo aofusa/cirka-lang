@@ -15989,7 +15989,11 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
     // windows-z3 passes no CIRKA_COMMIT and says nothing of a commit (fix 1),
     // also when git fails; linux passes none either and still says it.
     assert!(!run.stdout.contains("CIRKA_COMMIT"), "{}", run.stdout);
-    assert!(!run.stdout.contains("build-cross: commit "), "{}", run.stdout);
+    assert!(
+        !run.stdout.contains("build-cross: commit "),
+        "{}",
+        run.stdout
+    );
     let nowhere = tmp.join("no-repository");
     let run = build_cross_env(
         "script-z3-nogit",
@@ -15999,7 +16003,11 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!run.stderr.contains("no commit from git"), "{}", run.stderr);
-    assert!(!run.stderr.contains("achc will say unknown"), "{}", run.stderr);
+    assert!(
+        !run.stderr.contains("achc will say unknown"),
+        "{}",
+        run.stderr
+    );
     let linux = tmp.join("out-linux");
     let run = build_cross(
         "script-linux-commit",
@@ -16007,7 +16015,11 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
         false,
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("build-cross: commit "), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("build-cross: commit "),
+        "{}",
+        run.stdout
+    );
     assert!(run.stdout.contains(" (CIRKA_COMMIT)\n"), "{}", run.stdout);
     for args in [
         &["windows-z3", "--z3-windows", "skip"][..],
