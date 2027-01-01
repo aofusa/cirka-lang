@@ -550,7 +550,13 @@ def zip_members(path, label):
                     kind = "link"
                     if info.file_size > 4096:
                         raise Refuse(f"{label}: member {ascii(info.filename)}: a link with a target of {info.file_size} bytes")
-                    target = zf.read(info).decode("utf-8", "replace")
+                    try:
+                        target = zf.read(info).decode("utf-8", "replace")
+                    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError) as e:
+                        raise Refuse(
+                            f"{label}: member {ascii(info.filename)}: cannot be read "
+                            f"(corrupt, encrypted or of an unsupported compression method): {e}"
+                        )
                 elif info.is_dir() or fmt == stat.S_IFDIR:
                     kind = "dir"
                 elif fmt in (0, stat.S_IFREG):
@@ -558,7 +564,7 @@ def zip_members(path, label):
                 else:
                     kind = "special"
                 yield info.filename, kind, mode, target, (lambda info=info: zf.open(info))
-    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError, RuntimeError) as e:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, NotImplementedError, RuntimeError) as e:
         raise Refuse(f"{label}: cannot be read as a zip archive: {e}")
 
 
@@ -571,7 +577,8 @@ def fold(name):
 def resolve_link(rel, links, kinds, below, what):
     """Follows the symbolic link member `rel` through the members of the
     archive (no file system is read). Component by component: `.` is skipped,
-    `..` goes up (above the root of the tree is refused), a name that is a
+    `..` goes up (above the root of the tree is refused, and so is a `..`
+    after a component that is not a directory of the archive), a name that is a
     link member is followed in turn, and a file followed by more components
     is refused. The links followed are counted as the kernel counts them, one
     counter for the whole lookup of `rel` (`rel` itself is the first link),
@@ -593,6 +600,12 @@ def resolve_link(rel, links, kinds, below, what):
             if p == "..":
                 if not cur:
                     raise Refuse(f"{what}: a symbolic link that goes through .. above the root of the tree")
+                here = "/".join(cur)
+                if kinds.get(here) != "dir" and here not in below:
+                    raise Refuse(
+                        f"{what}: a symbolic link that goes through .. after {ascii(here)}, "
+                        "which is not a directory in the archive"
+                    )
                 cur.pop()
                 continue
             cur.append(p)
@@ -744,6 +757,10 @@ def unpack(archive, label, dest, wanted):
             raise Refuse(f"{label}: member {ascii(raw)}: cannot be written: {e}")
         except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, tarfile.TarError) as e:
             raise Refuse(f"{label}: member {ascii(raw)}: cannot be read (the archive is corrupt): {e}")
+        except (NotImplementedError, RuntimeError) as e:
+            raise Refuse(
+                f"{label}: member {ascii(raw)}: cannot be read (encrypted or of an unsupported compression method): {e}"
+            )
         if kind == "link":
             ex.links[rel] = target
         else:

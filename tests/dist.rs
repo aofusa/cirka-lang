@@ -4819,7 +4819,7 @@ fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
 
 /// (kind of the helper, the archive that holds the member, a piece of the
 /// member's name, the reason the script gives).
-const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 24] = [
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
     (
         "abs-name",
         MACOS_PIN_FILE,
@@ -4934,6 +4934,40 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 24] = [
         "bin/ld.lld.exe",
         "the archive is corrupt",
     ),
+    // A `..` after a component that is not a directory of the archive (the
+    // kernel gives ENOTDIR or ENOENT), and the members of a zip that Python
+    // cannot read: an LZMA link that is corrupt, a method it does not know
+    // and an encrypted member (named, no traceback).
+    (
+        "chain-dotfile",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "goes through .. after 'x86_64-w64-mingw32/lib/out', which is not a directory",
+    ),
+    (
+        "chain-dotmissing",
+        LINUX_PIN_FILE,
+        "x86_64-w64-mingw32/lib/crt2.o",
+        "goes through .. after 'x86_64-w64-mingw32/lib/nothing', which is not a directory",
+    ),
+    (
+        "zip-lzma-link",
+        WINDOWS_PIN_FILE,
+        "lib/lzlink",
+        "cannot be read",
+    ),
+    (
+        "zip-method",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "unsupported compression method",
+    ),
+    (
+        "zip-encrypted",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "encrypted",
+    ),
 ];
 
 #[test]
@@ -5022,11 +5056,9 @@ fn archive_refuses_a_farm_of_directory_links_by_counting_the_links_followed() {
     // a lookup that counts only the nesting needs 2^20 steps (about 8 s on
     // the machine that wrote this, and then fails later with a message from
     // the layout script). Counting the links followed, it is refused at the
-    // 41st (about 1 s for the whole run). The bound is loose.
+    // 41st. (No time bound is asserted: the text is what tells the two apart.)
     let case = ArchiveCase::with_bad("arch-chain-farm", Some("chain-farm"));
-    let start = std::time::Instant::now();
     let err = case.fails(1, &["--os", "linux"]);
-    let took = start.elapsed();
     for want in [
         LINUX_PIN_FILE,
         "x86_64-w64-mingw32/lib/crt2.o",
@@ -5034,7 +5066,6 @@ fn archive_refuses_a_farm_of_directory_links_by_counting_the_links_followed() {
     ] {
         assert!(err.contains(want), "{want}: {err}");
     }
-    assert!(took.as_secs() < 6, "took {took:?}");
 }
 
 #[test]

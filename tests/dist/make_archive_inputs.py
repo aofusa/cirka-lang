@@ -115,7 +115,14 @@ BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-d
 #     lib/crt.real that the text of the target names), store/sub holding a
 #     file that is not written;
 #   chain-subdir: the same, store/sub being an empty directory member;
-#   zip-corrupt: a wanted zip member whose data does not match its CRC.
+#   chain-dotfile: `r/lnk -> ../out` (out is a file), `d -> r/lnk/..`,
+#     crt2.o -> d/out: the `..` comes after a file (ENOTDIR on the disk);
+#   chain-dotmissing: the same with `r/lnk -> ../nothing`, which is not in the
+#     archive (ENOENT on the disk);
+#   zip-corrupt: a wanted zip member whose data does not match its CRC;
+#   zip-lzma-link: a link member of the zip that is LZMA-compressed and corrupt;
+#   zip-method / zip-encrypted: a wanted zip member whose method is not one
+#     that Python reads (both headers patched) / whose flag bit 0 is set.
 # (A good chain in a zip is the command `zip-chain`: no wanted member of the
 # Windows zip is a link, so the script cannot be made to resolve one.)
 CHAIN_LINUX = [
@@ -129,9 +136,11 @@ CHAIN_LINUX = [
     "chain-farm",
     "chain-dotdot",
     "chain-subdir",
+    "chain-dotfile",
+    "chain-dotmissing",
 ]
 CHAIN_ZIP = ["zip-chain-out"]
-CORRUPT_ZIP = ["zip-corrupt"]
+CORRUPT_ZIP = ["zip-corrupt", "zip-lzma-link", "zip-method", "zip-encrypted"]
 CORRUPT_MEMBER = "bin/ld.lld.exe"
 # The Windows zip holds the same builtins as the Linux release.
 OTHER = ["same-builtins"]
@@ -336,6 +345,12 @@ def mutate(host, files, links, kind, linux_files):
             files[f"{lib}/store/sub/unused"] = (b"not written\n", 0o644)
         else:
             empty_dirs.append(f"{lib}/store/sub")
+    elif host == "linux-x86_64" and kind in ("chain-dotfile", "chain-dotmissing"):
+        del files[f"{lib}/crt2.o"]
+        links[f"{lib}/r/lnk"] = "../out" if kind == "chain-dotfile" else "../nothing"
+        links[f"{lib}/d"] = "r/lnk/.."
+        links[f"{lib}/crt2.o"] = "d/out"
+        files[f"{lib}/out"] = (b"a file\n", 0o644)
     elif host == "windows-x86_64" and kind == "zip-chain-out":
         del files["bin/llvm-nm.exe"]
         links["lib/x/d"] = "../.."
@@ -462,7 +477,9 @@ def build_zip(path, top, files, links, bad, empty_dirs=()):
             zip_add(zf, f"{top}/dev/null", b"", 0o644, stat.S_IFCHR)
         elif bad == "zip-case-dup":
             zip_add(zf, f"{top}/BIN/ld.lld.exe", b"x", 0o755)
-        elif bad and bad != "zip-corrupt":
+        elif bad == "zip-lzma-link":
+            zip_add(zf, f"{top}/lib/lzlink", b"bin/ld.lld.exe", 0o777, stat.S_IFLNK, compress=zipfile.ZIP_LZMA)
+        elif bad and bad not in CORRUPT_ZIP:
             raise SystemExit(f"unknown kind {bad}")
 
 
@@ -474,6 +491,46 @@ def corrupt_zip(path, data):
         raise SystemExit("zip-corrupt: the stored member is not found once")
     raw = raw[:at] + bytes([raw[at] ^ 0x01]) + raw[at + 1 :]
     open(path, "wb").write(raw)
+
+
+def patch_zip(path, member, method=None, flag=None):
+    """Patches the local and the central header of `member` (by name): the
+    compression method, or flag bit 0 (encrypted)."""
+    raw = bytearray(open(path, "rb").read())
+    with zipfile.ZipFile(path) as zf:
+        info = zf.getinfo(member)
+    local = info.header_offset
+    name = member.encode()
+    central = -1
+    at = raw.find(b"PK\x01\x02")
+    while at >= 0:
+        n = int.from_bytes(raw[at + 28 : at + 30], "little")
+        if bytes(raw[at + 46 : at + 46 + n]) == name:
+            central = at
+            break
+        at = raw.find(b"PK\x01\x02", at + 1)
+    if central < 0 or raw[local : local + 4] != b"PK\x03\x04":
+        raise SystemExit(f"patch_zip: {member} not found")
+    if method is not None:
+        raw[local + 8 : local + 10] = method.to_bytes(2, "little")
+        raw[central + 10 : central + 12] = method.to_bytes(2, "little")
+    if flag is not None:
+        raw[local + 6] |= flag
+        raw[central + 8] |= flag
+    open(path, "wb").write(bytes(raw))
+
+
+def corrupt_lzma(path, member):
+    """Overwrites the first byte of the raw LZMA stream of `member` with 0xff
+    (the range coder's first byte must be 0)."""
+    raw = bytearray(open(path, "rb").read())
+    with zipfile.ZipFile(path) as zf:
+        info = zf.getinfo(member)
+    local = info.header_offset
+    n = int.from_bytes(raw[local + 26 : local + 28], "little")
+    m = int.from_bytes(raw[local + 28 : local + 30], "little")
+    raw[local + 30 + n + m + 4 + 5] = 0xFF
+    open(path, "wb").write(bytes(raw))
 
 
 def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
@@ -498,6 +555,12 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
             build_zip(path, TOPS[host], files, links, bad if bad in BAD_ZIP + CORRUPT_ZIP else None, empty_dirs)
             if bad == "zip-corrupt":
                 corrupt_zip(path, files[CORRUPT_MEMBER][0])
+            elif bad == "zip-lzma-link":
+                corrupt_lzma(path, f"{TOPS[host]}/lib/lzlink")
+            elif bad == "zip-method":
+                patch_zip(path, f"{TOPS[host]}/{CORRUPT_MEMBER}", method=99)
+            elif bad == "zip-encrypted":
+                patch_zip(path, f"{TOPS[host]}/{CORRUPT_MEMBER}", flag=1)
         else:
             tar_bad = bad if (host == "macos-universal" and bad in BAD_TAR) else None
             build_tar(path, TOPS[host], files, links, tar_bad, empty_dirs)
