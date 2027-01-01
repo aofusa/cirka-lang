@@ -421,7 +421,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
-- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross`・`ci-dist` (§6.3)、`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` (§6.4)、`ci-memcheck`・`ci-cases` (§6.5)。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross`・`ci-dist` (§6.3)、`ci-bench`・`ci-bootstrap-measure`・`ci-dense-bench` (§6.4)、`ci-memcheck`・`ci-cases` (§6.5)、`ci-z3` (§6.6)。
 - **`release.yml` (FEAT-0347、ADR-428、23 §10)**: このワークフローはタグの push と `workflow_dispatch` だけで動き、`ci/**` のブランチでは動かない。そのため検査は `misc` の `tests/dist.rs` の静的な試験が受け持つ: `scripts/release-plan.py` (タグ・版・`latest`・タグのコミットが main にあること。一時の git リポジトリで確かめる)、`scripts/release-notes.py`、`scripts/check-release-workflow.py` (本物の `release.yml` が通ることと、規則ごとに壊した写しが落ちること)。Docker・ネットワーク・ビルド済みの `cirka` は要らない。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
@@ -637,6 +637,18 @@ AGENTS.md §7 は、実行テストのネイティブのプログラムが valgr
   - テスト: `tests/cross_build.rs` の `test_counts_fails_a_run_with_no_cases_or_no_valgrind_runs`・`ci_memcheck_requires_runs_under_valgrind_in_the_counted_shards`。
 - 限界: シグナルで死んだプログラムは終了コード 97 にならないので、プログラムが死ぬことを期待するケースでは valgrind のエラーが隠れる。今の実行テストが期待する終了コードは 0・1・3 だけである。
 - 検出の証明: `tests/harness_selftest.rs` の `valgrind_wrapper_reports_memory_errors` は、解放後の読みを含む C のプログラムを `valgrind_command` で動かし、終了コード 97 と `Invalid read` の報告を確かめる (`misc` のジョブ)。
+
+### 6.6 証明の試験を配る z3 で流す (`ci-z3`、FEAT-0347 R6b、ADR-422)
+
+アーカイブの z3 は 4.8.16 (`dist/pins.toml` の `[z3-4.8.16]`) だが、開発用イメージと CI の z3 は 4.8.12 である。`rlimit` の数え方が 2 つの版で同じかは分かっていない (23-distribution.md §14 の 18)。制御行 `ci-z3: <版>` は、その実行のテストのジョブすべてに、固定した Linux の z3 を使わせる。
+
+- **行と計画:** `ci-z3: 4.8.16`。版は 3 つの数字を `.` でつないだもの (先頭に 0 を付けない)。`dist/pins.toml` に `[z3-<版>.linux-x86_64]` の表がある版だけ通る (計画は計画のジョブのチェックアウトから読む。TOML はドット入りのキーを `z3-4` → `8` → `16` → `linux-x86_64` の入れ子に読む)。開発用の 4.8.12 (グループ `[z3]`) と 4.8.17 (`[z3-complete]`) は形が違うので拒まれる。`ci-mode: bless` とは併せられない (期待出力を別の z3 で作り直してはならない)。実行のテストの組に `cirkalang-rest` がない (`ci-shards` がそれを含まない。`ci-shards: none` も) ときも拒む (行が何もしないため)。計画の出力 `z3` は版か空。
+- **テストのジョブ:** `plan` の出力 `z3` が空でなければ、最初の `scripts/ci-docker.sh run` の前のステップ `Fetch the pinned z3 (ci-z3)` が `python3 -I scripts/ci-z3.py "$Z3" "$RUNNER_TEMP/cirka-z3"` を動かし、`CIRKA_Z3_DIR` を `$GITHUB_ENV` に書く。`scripts/ci-z3.py` は https だけ (リダイレクトも https だけ) でピンの zip を取り、**zip を開く前に** 大きさ、次に SHA-256 をピンと比べ、`<最上位>/bin/z3` がちょうど 1 つ (通常のファイルで、リンクでない) のときだけ `$RUNNER_TEMP/cirka-z3/z3` (モード 0755) に書く。ほかは何も書かず、拒んだときは `z3` を残さない (終了状態 1。版やピンの誤りは 2)。`--zip <ファイル>` は取る代わりに手元のファイルを使う (同じ検査。試験用)。
+- **コンテナ:** `scripts/ci-docker.sh run` は `CIRKA_Z3_DIR` があれば (空でなければ) それを `/opt/cirka-z3` に読み取り専用でマウントし、`CIRKA_Z3=/opt/cirka-z3/z3` を渡す。なければどちらもしない (イメージの `z3` を使う)。CI だけの変数なので `.env.sample` には書かない (`CIRKA_TEST_FILTER` と同じ)。`Run <組>` のステップは、組のコマンドの前に、コンテナの中から `CIRKA_Z3` とソルバーの `--version` を組のログに出す (行がなければイメージの `z3`)。行があるのに動かなければステップが失敗する。`CIRKA_VERIFY_RLIMIT` には触れない (CI は設定しないので、開発の値のまま)。
+- **再コンパイルしない:** `CIRKA_Z3` は実行時にだけ読む。どのソースも `env!`・`option_env!`・`rerun-if-env-changed` でこの名前を指さない (試験が見る)。`Check that nothing is recompiled` のステップは `CIRKA_Z3` を付けて走り、緑のままである。検証の結果の記録 (`_build/<名前>/verify/`) の鍵にはソルバーのパス・大きさ・更新時刻・inode が入る (01-architecture.md) ので、別の z3 は前の記録を使わない。
+- **証明の試験はどこか:** `cirkalang-rest` の `cirkalang_verify` と `cirkalang_verify_libraries` (と、`-- requires: z3` のケースや手引きの試験)。`tests/achc/verify` はまだない (aCHC の H6 に着手していない)。だから証明の試験は今、CirkaLang のものである。
+- **比べ方:** 同じコミットで 2 回走らせる。1 回は `ci-z3: 4.8.16` と `ci-shards: lint,misc,unit,cirkalang-rest` を付け、もう 1 回は同じ `ci-shards` でその行なし (4.8.12)。`cirkalang-rest` の結果 (通った件数・失敗したケース・`.stderr` の差・`rlimit` 由来の `unknown` や失敗) を比べ、違いはメモに書く。違うときに CI を 4.8.16 に移すかは、コーディネータが決める。**アーカイブの z3 そのもの (展開したファイル) での全部の証明の試験は R8 (公開の前)** で、この行は、それより前に、同じピンの zip (同じ SHA-256) で早く測るためのもの。
+- **試験:** `tests/cross_build.rs` (計画の `z3` と拒否、`ci.yml` のステップと表示の静的な検査、`ci-docker.sh` を偽の `docker` で動かした結果)、`tests/dist.rs` の `ci_z3_*` (`scripts/ci-z3.py` を偽のピンと偽の zip (`tests/dist/make_z3_inputs.py`) で。大きさ・SHA-256・メンバー・リンク・https・版の拒否)。
 
 ## 7. 遠隔環境での GUI 検証 (任意)
 
