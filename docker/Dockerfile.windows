@@ -99,6 +99,12 @@ ARG BUILD_RUNTIME=0
 COPY --from=cacher /xwin-cache /xwin-cache
 COPY . /app
 
+# The commit that `achc --version` prints (BUG-0351): `.dockerignore` excludes
+# `.git/`, so scripts/build-cross.sh passes it in. Declared right before the
+# build that reads it, not earlier: a changed value makes every later RUN of
+# the stage miss the cache, and the commit changes on every build.
+ARG CIRKA_COMMIT=
+
 # `-p cirka -p achc`: only the compilers. The workspace also holds the
 # runtime (a staticlib) and the test crate, which this stage does not need.
 RUN cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka -p achc \

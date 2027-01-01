@@ -10,6 +10,13 @@ library only; nothing is executed.
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
 
+windows, windows-mingw and macos also compare DIR/commit.txt with achc
+(BUG-0351): scripts/build-cross.sh writes there the short commit it passed to
+the build as CIRKA_COMMIT, and `achc --version` prints it, so the bytes of
+DIR/achc.exe (DIR/achc) must hold it. A missing or empty commit.txt fails: the
+version of achc cannot be checked. The ok line names the commit.
+--no-commit-check leaves this out; only the tests of the other checks use it.
+
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
 0x8664, PE32+), console programs (subsystem 3), whose import tables name no
 C runtime DLL (vcruntime*, msvcp*, msvcr*, concrt*, vccorlib*, ucrtbase*,
@@ -1595,6 +1602,30 @@ def check_mingw_compiler(path, extra=()):
     return f"PE x86-64 console, {len(data)} bytes, {len(dlls)} DLLs ({', '.join(dlls)}), no DWARF"
 
 
+def check_commit(root, binary):
+    """DIR/commit.txt (the commit scripts/build-cross.sh passed to the build as
+    CIRKA_COMMIT, BUG-0351) against the bytes of DIR/<binary>, which is achc:
+    `achc --version` prints the commit, so the binary must hold it. A missing
+    or empty commit.txt fails (the version cannot be checked): (path, error or
+    None, note)."""
+    path = os.path.join(root, "commit.txt")
+    try:
+        text = read(path).decode("utf-8", "replace").strip()
+    except Bad as e:
+        return (path, f"{e} (scripts/build-cross.sh writes the commit it passed; without it the version of {binary} is not checked)", None)
+    if not text:
+        return (path, f"is empty (git gave scripts/build-cross.sh no commit, so {binary} says unknown and its version is not checked)", None)
+    if not (7 <= len(text) <= 40 and all(c in "0123456789abcdef" for c in text)):
+        return (path, f"is not a short commit hash: {text!r}", None)
+    try:
+        data = read(os.path.join(root, binary))
+    except Bad as e:
+        return (path, f"cannot look for the commit in {binary}: {e}", None)
+    if text.encode("ascii") not in data:
+        return (path, f"{binary} does not hold the commit {text} (`{binary} --version` would not name the build)", None)
+    return (path, None, f"{binary} holds the commit {text}")
+
+
 def check_mingw_compilers(root):
     """DIR/cirka.exe and DIR/achc.exe of `build-cross.sh windows-mingw`, and
     the .dll files that must not be directly in DIR (tests-win/ has its own
@@ -2828,6 +2859,31 @@ def self_test():
     expect("a line that is not an object", "FAIL maps/cirka.cargo.json: line 6 is not a JSON object" in got, True)
     got = cargo_dir({"achc.cargo.json": good_achc})
     expect("a missing cargo file", "FAIL maps/cirka.cargo.json: cannot read the cargo messages" in got and "ok   maps/achc.cargo.json" in got, True)
+    # commit.txt against achc (BUG-0351).
+    def commit_dir(commit, binary):
+        with tempfile.TemporaryDirectory() as d:
+            if commit is not None:
+                with open(os.path.join(d, "commit.txt"), "wb") as f:
+                    f.write(commit)
+            if binary is not None:
+                with open(os.path.join(d, "achc.exe"), "wb") as f:
+                    f.write(binary)
+            path, err, ok = check_commit(d, "achc.exe")
+            rel = os.path.relpath(path, d)
+            return f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}"
+
+    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC \x00a1f231c3\x00..")
+    expect("the commit is in achc", got, "ok   commit.txt: achc.exe holds the commit a1f231c3")
+    got = commit_dir(b"a1f231c3\n", b"MZ..aCHC \x00unknown\x00..")
+    expect("the commit is not in achc", "FAIL commit.txt: achc.exe does not hold the commit a1f231c3" in got, True)
+    got = commit_dir(None, b"MZ..a1f231c3")
+    expect("no commit.txt", "FAIL commit.txt: cannot read: " in got and "is not checked" in got, True)
+    got = commit_dir(b"\n", b"MZ..unknown")
+    expect("an empty commit.txt", "FAIL commit.txt: is empty" in got, True)
+    got = commit_dir(b"not a hash\n", b"MZ..not a hash")
+    expect("commit.txt is no hash", "FAIL commit.txt: is not a short commit hash" in got, True)
+    got = commit_dir(b"a1f231c3\n", None)
+    expect("no achc", "FAIL commit.txt: cannot look for the commit in achc.exe" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -2852,6 +2908,12 @@ def main(argv):
     ap.add_argument(
         "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
     )
+    ap.add_argument(
+        "--no-commit-check",
+        action="store_true",
+        help="leave out the commit.txt check: for the tests of the other checks "
+        "(tests/cross_build.rs), which make files without a commit; CI never passes it",
+    )
     args = ap.parse_args(argv)
     if args.tests and args.os != "windows":
         ap.error("--tests is for windows only")
@@ -2865,7 +2927,7 @@ def main(argv):
         if args.tests or args.runtime:
             ap.error("windows-mingw takes no --tests or --runtime (it checks DIR/tests-win)")
         bad = 0
-        for path, err, ok in check_mingw_compilers(args.dir) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list):
+        for path, err, ok in check_mingw_compilers(args.dir) + ([] if args.no_commit_check else [check_commit(args.dir, "achc.exe")]) + check_mingw_maps(args.dir) + check_mingw_cargo_jsons(args.dir) + check_mingw_tests(args.dir, args.list):
             if err:
                 bad += 1
                 print(f"FAIL {path}: {err}")
@@ -2899,6 +2961,8 @@ def main(argv):
     if args.runtime:
         extra += check_sdl3(os.path.join(args.dir, "sdl3"))
         extra += check_moltenvk(os.path.join(args.dir, "moltenvk"))
+    if not args.no_commit_check:
+        extra.append(check_commit(args.dir, "achc.exe" if args.os == "windows" else "achc"))
     for path, err, ok in check_archives(args.dir, args.runtime) + extra:
         if err:
             failed += 1

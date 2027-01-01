@@ -192,6 +192,10 @@ ENV PATH=/opt/llvm-mingw/bin:$PATH \
 
 WORKDIR /app
 COPY . /app
+# The commit that `achc --version` prints (BUG-0351): `.dockerignore` excludes
+# `.git/`, so scripts/build-cross.sh passes it in. Right before the build that
+# reads it (a changed value makes every later RUN of the stage miss the cache).
+ARG CIRKA_COMMIT=
 RUN set -eux; \
     cargo build --release --locked --target x86_64-pc-windows-gnullvm -p cirka -p achc; \
     mkdir -p /out; \
@@ -230,6 +234,10 @@ RUN set -eux; \
 # and fails unless the only unit cargo did not find fresh is the binary.
 FROM compilers AS maps
 
+# The same commit as in `compilers`: the build script of achc watches it
+# (`rerun-if-env-changed`), and another value would build achc's library again.
+# An ARG does not carry over from the stage this one is made FROM.
+ARG CIRKA_COMMIT=
 RUN set -eux; \
     mkdir -p /maps; \
     cargo rustc --release --locked --target x86_64-pc-windows-gnullvm -p cirka --bin cirka --message-format=json-render-diagnostics -- -C link-arg=-Wl,--Map=/maps/cirka.map >/maps/cirka.cargo.json; \

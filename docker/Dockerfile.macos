@@ -423,6 +423,12 @@ COPY . /app
 # binaries by the order they were built, and the arm64 slices of cirka and
 # achc came out swapped (BUG-0203). A run with one binary has nothing to
 # pair wrongly; check-cross-artifacts.py checks the program of each slice.
+#
+# The commit that `achc --version` prints (BUG-0351): `.dockerignore` excludes
+# `.git/`, so scripts/build-cross.sh passes it in. Declared right before the
+# build that reads it, not earlier: a changed value makes every later RUN of
+# the stage miss the cache, and the commit changes on every build.
+ARG CIRKA_COMMIT=
 RUN mkdir -p /out \
     && for p in cirka achc; do \
          cargo zigbuild --release --locked --target universal2-apple-darwin -p "$p" \
