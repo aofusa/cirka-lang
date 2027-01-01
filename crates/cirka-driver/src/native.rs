@@ -873,8 +873,17 @@ pub fn macos_sdk_args(use_lld: bool, sdk: Option<&Path>) -> Vec<std::ffi::OsStri
 /// `-dead_strip` for GNU ld's `--gc-sections`, and takes `-lm` and
 /// `-lpthread` as libSystem (ADR-262). The line starts its target part with
 /// `--no-default-config` ([`clang_target_args`]).
+///
+/// `clang_in_layout` ([`Config::clang_in_layout`]): the clang is the
+/// installed layout's, which ships `ld.lld` next to itself and is checked to
+/// have it ([`crate::layout::check_target_parts`]). A Linux link with it adds
+/// `-fuse-ld=lld` (23-distribution.md §8.1, FEAT-0347): a machine without
+/// binutils has no system `ld`. A clang from `CIRKA_CLANG` or `PATH` keeps
+/// the line it always had, whatever it finds for a linker. macOS is
+/// [`macos_uses_lld`]'s, added by [`cfg_link_args`].
 pub fn unix_link_args(
     clang: &str,
+    clang_in_layout: bool,
     target: &str,
     ll: &Path,
     rt: &Path,
@@ -886,13 +895,16 @@ pub fn unix_link_args(
         .chain(clang_target_args(clang, target))
         .map(Into::into)
         .collect();
+    let macos = cirka_codegen_llvm::target::lookup(target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    if clang_in_layout && !macos {
+        args.push("-fuse-ld=lld".into());
+    }
     if opts.runtime == RuntimeKind::Tsan {
         // Runs the instrumentation pass on the `sanitize_thread` functions
         // and links the ThreadSanitizer runtime.
         args.push("-fsanitize=thread".into());
     }
-    let macos = cirka_codegen_llvm::target::lookup(target)
-        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
     let gc = if macos {
         "-Wl,-dead_strip"
     } else {
@@ -921,7 +933,15 @@ pub fn cfg_link_args(
     opts: &NativeOptions,
     exe: &Path,
 ) -> Vec<std::ffi::OsString> {
-    let mut args = unix_link_args(&cfg.clang, &cfg.target, ll, rt, opts, exe);
+    let mut args = unix_link_args(
+        &cfg.clang,
+        cfg.clang_in_layout,
+        &cfg.target,
+        ll,
+        rt,
+        opts,
+        exe,
+    );
     let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
         .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
     if let Some(sdk) = cfg.macos_sdk.as_deref().filter(|_| macos) {
@@ -2652,6 +2672,7 @@ mod tests {
         // Linux: the whole line, in the order it always had.
         let linux = strs(&unix_link_args(
             none,
+            false,
             "x86_64-unknown-linux-gnu",
             ll,
             rt,
@@ -2680,7 +2701,7 @@ mod tests {
         );
         no_cfg(&linux, "linux");
         for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
-            let mac = strs(&unix_link_args(none, t, ll, rt, &opts, exe));
+            let mac = strs(&unix_link_args(none, false, t, ll, rt, &opts, exe));
             no_cfg(&mac, t);
             assert!(mac.iter().any(|a| a == "-Wl,-dead_strip"), "{mac:?}");
             assert!(!mac.iter().any(|a| a == "-Wl,--gc-sections"), "{mac:?}");
@@ -2692,6 +2713,7 @@ mod tests {
         no_cfg(
             &strs(&unix_link_args(
                 none,
+                false,
                 "x86_64-unknown-linux-gnu",
                 ll,
                 rt,
@@ -2729,6 +2751,106 @@ mod tests {
                 "-fuse-ld=lld"
             ]
         );
+    }
+
+    /// The Linux link adds `-fuse-ld=lld` for the layout's clang only
+    /// (FEAT-0347 R3, 23 §8.1): a machine without binutils has no system
+    /// `ld`, and the layout ships `ld.lld`. A clang from `CIRKA_CLANG` or
+    /// `PATH` keeps the line it always had. macOS is `macos_uses_lld`'s and
+    /// unchanged: the three clangs give the same line as before for it.
+    #[test]
+    fn linux_link_uses_lld_for_the_layouts_clang_only() {
+        use super::cfg_link_args;
+        let opts = NativeOptions {
+            link_args: vec!["-lz".to_string()],
+            ..NativeOptions::default()
+        };
+        let strs = |v: Vec<std::ffi::OsString>| -> Vec<String> {
+            v.iter().map(|a| a.to_str().unwrap().to_string()).collect()
+        };
+        let none = "/nonexistent/cirka-test-clang";
+        let (ll, rt, exe) = (Path::new("out.ll"), Path::new("rt.a"), Path::new("a.out"));
+        let linux = "x86_64-unknown-linux-gnu";
+        // The whole line, argument for argument.
+        let want = |lld: bool| -> Vec<String> {
+            let mut v: Vec<&str> = vec![
+                "-O3",
+                "-mllvm",
+                "-force-ordered-reductions",
+                "--no-default-config",
+                "--target=x86_64-unknown-linux-gnu",
+                "-Wno-override-module",
+            ];
+            if lld {
+                v.push("-fuse-ld=lld");
+            }
+            v.extend(["out.ll", "-lm", "rt.a", "-lz", "-lm", "-lpthread"]);
+            v.extend(["-Wl,--gc-sections", "-o", "a.out"]);
+            v.into_iter().map(String::from).collect()
+        };
+        // The layout's clang.
+        assert_eq!(
+            strs(unix_link_args(none, true, linux, ll, rt, &opts, exe)),
+            want(true)
+        );
+        // A clang of `CIRKA_CLANG` or `PATH`: the old line.
+        assert_eq!(
+            strs(unix_link_args(none, false, linux, ll, rt, &opts, exe)),
+            want(false)
+        );
+        // Through the configuration, as the link builds it.
+        let line = |clang_in_layout: bool, target: &str| {
+            let cfg = crate::Config {
+                clang: none.to_string(),
+                target: target.to_string(),
+                clang_in_layout,
+                ..crate::Config::default()
+            };
+            strs(cfg_link_args(&cfg, ll, rt, &opts, exe))
+        };
+        assert_eq!(line(true, linux), want(true));
+        assert_eq!(line(false, linux), want(false));
+        // The ThreadSanitizer runtime keeps both options.
+        let tsan = NativeOptions {
+            runtime: RuntimeKind::Tsan,
+            ..NativeOptions::default()
+        };
+        let t = strs(unix_link_args(none, true, linux, ll, rt, &tsan, exe));
+        assert!(t.iter().any(|a| a == "-fuse-ld=lld"), "{t:?}");
+        assert!(t.iter().any(|a| a == "-fsanitize=thread"), "{t:?}");
+        // macOS: the layout's clang changes nothing in `unix_link_args`
+        // (the SDK and lld are `cfg_link_args`'s, by `macos_uses_lld`), and
+        // with an SDK the line does not depend on the source of the clang
+        // beyond that rule. No SDK: all three give the old line.
+        for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+            let old = strs(unix_link_args(none, false, t, ll, rt, &opts, exe));
+            assert_eq!(
+                strs(unix_link_args(none, true, t, ll, rt, &opts, exe)),
+                old,
+                "{t}"
+            );
+            assert!(!old.iter().any(|a| a == "-fuse-ld=lld"), "{t}: {old:?}");
+            assert_eq!(line(true, t), old, "{t}");
+            assert_eq!(line(false, t), old, "{t}");
+            // With an SDK: lld off a Mac for every clang, on a Mac for the
+            // layout's only (as before).
+            let sdk = Path::new("/sdk/MacOSX11.3.sdk");
+            let with_sdk = |clang_in_layout: bool| {
+                let cfg = crate::Config {
+                    clang: none.to_string(),
+                    target: t.to_string(),
+                    macos_sdk: Some(sdk.to_path_buf()),
+                    clang_in_layout,
+                    ..crate::Config::default()
+                };
+                strs(cfg_link_args(&cfg, ll, rt, &opts, exe))
+            };
+            let host_is_mac = cirka_codegen_llvm::target::host_target()
+                .is_some_and(|h| h.os == cirka_codegen_llvm::target::Os::MacOs);
+            let lld = |v: &[String]| v.iter().filter(|a| *a == "-fuse-ld=lld").count();
+            assert_eq!(lld(&with_sdk(true)), 1, "{t}");
+            assert_eq!(lld(&with_sdk(false)), usize::from(!host_is_mac), "{t}");
+        }
     }
 
     /// A macOS link names its SDK (23 §5.9, ADR-262): `-isysroot <sdk>`
