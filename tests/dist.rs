@@ -644,9 +644,14 @@ const CHECKER: &str = "scripts/check-release-workflow.py";
 
 /// The checker's run on a text, with ci.yml's pins from the repository.
 fn check_text(text: &str) -> Out {
+    check_bytes(text.as_bytes())
+}
+
+/// The same, on bytes (they need not be UTF-8).
+fn check_bytes(bytes: &[u8]) -> Out {
     let dir = fresh("workflow");
     let path = dir.join("release.yml");
-    std::fs::write(&path, text).unwrap();
+    std::fs::write(&path, bytes).unwrap();
     let ci = root().join(".github/workflows/ci.yml");
     python(
         CHECKER,
@@ -1116,9 +1121,12 @@ fn the_checker_fails_an_if_that_is_a_string_template() {
 
 const PRODUCTS: &str = "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n";
 
-/// `products` with an `env` entry `T: <expr>`.
+/// `products` with an `env` entry `TAG: <expr>` (a name rule r allows).
 fn products_env(expr: &str) -> String {
-    mutate(PRODUCTS, &format!("{PRODUCTS}    env:\n      T: {expr}\n"))
+    mutate(
+        PRODUCTS,
+        &format!("{PRODUCTS}    env:\n      TAG: {expr}\n"),
+    )
 }
 
 #[test]
@@ -1215,12 +1223,18 @@ fn the_checker_fails_a_structural_key_that_is_not_lower_case() {
         &mutate("concurrency:\n  group:", "Concurrency:\n  group:"),
         "m-key-case",
     );
-    // The keys of `env` are names the workflow chooses.
-    let o = check_text(&mutate(
-        PRODUCTS,
-        &format!("{PRODUCTS}    env:\n      My_Name: x\n"),
-    ));
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    // The keys of `env` are exempt from `m` (the workflow chooses them, in
+    // the list of rule r): a name that is not lower case is `r`'s alone.
+    assert_only_line(
+        "a mixed-case env name",
+        &mutate(
+            PRODUCTS,
+            &format!("{PRODUCTS}    env:\n      Gh_Token: x\n"),
+        ),
+        &format!(
+            "FAIL r-env-names: job products: the env name 'Gh_Token' is not one of {ENV_LIST}"
+        ),
+    );
 }
 
 #[test]
@@ -1256,6 +1270,19 @@ fn the_checker_fails_a_broken_chain_of_scan_and_test() {
             "  scan:\n    needs: [archives]\n",
             "  scan:\n    needs: [archives]\n    if: github.event_name == 'push'\n",
         ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "an if: false on products",
+        &mutate(
+            "  products:\n    needs: [plan]\n",
+            "  products:\n    needs: [plan]\n    if: false\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "an if: false on plan",
+        &mutate(PLAN_HEAD, &format!("{PLAN_HEAD}    if: false\n")),
         "l-job-chain",
     );
     assert_fails(
@@ -1347,6 +1374,17 @@ fn the_checker_rejects_yaml_it_does_not_read() {
     for (name, text) in cases {
         assert_fails(name, text, "parse");
     }
+    // A tab carries its line number, like the other refused characters.
+    let tab = mutate("    timeout-minutes: 30", "\ttimeout-minutes: 30");
+    let tab_line = tab
+        .find('\t')
+        .map(|at| tab[..at].matches('\n').count() + 1)
+        .unwrap();
+    assert_only_line(
+        "a tab line",
+        &tab,
+        &format!("FAIL parse: line {tab_line}: a tab character (only spaces are allowed)"),
+    );
     let o = check_text("");
     assert_eq!(o.code, 1, "{}", o.stdout);
     assert!(o.stdout.contains("FAIL parse"), "{}", o.stdout);
@@ -1444,6 +1482,551 @@ fn publish_release_drafts_checks_and_only_then_publishes() {
     for bad in ["release delete", "--clobber", "git push", "release upload"] {
         assert!(!text.contains(bad), "{bad}");
     }
+}
+
+// ---- the rules n to q of the checker (FEAT-0347, unit R1b) ----
+
+/// The mutated workflow fails with exit 1 and no `FAIL` line but the `rule`
+/// one (at least one of them).
+fn assert_fails_only(name: &str, text: &str, rule: &str) {
+    let o = check_text(text);
+    assert_eq!(
+        o.code, 1,
+        "{name}: expected a failure\n{}{}",
+        o.stdout, o.stderr
+    );
+    let fails: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert!(!fails.is_empty(), "{name}: no FAIL line\n{}", o.stdout);
+    for l in &fails {
+        assert!(
+            l.starts_with(&format!("FAIL {rule}:")),
+            "{name}: expected only `FAIL {rule}`, got\n{}",
+            o.stdout
+        );
+    }
+}
+
+const PLAN_HEAD: &str = "  plan:\n    runs-on: ubuntu-24.04\n";
+const SCAN_HEAD: &str = "  scan:\n    needs: [archives]\n    runs-on: ubuntu-24.04\n";
+const TEST_HEAD: &str = "  test:\n    needs: [scan]\n    runs-on: ubuntu-24.04\n";
+const SCAN_STEP: &str =
+    "      - name: Not built yet\n        run: |\n          echo \"::error::scan:";
+const TEST_STEP: &str =
+    "      - name: Not built yet\n        run: |\n          echo \"::error::test:";
+const TOP_DEFAULTS: &str = "defaults:\n  run:\n    shell: bash\n";
+
+#[test]
+fn the_checker_fails_a_container_or_services_in_a_job() {
+    assert_fails_only(
+        "container: ubuntu:24.04 on scan",
+        &mutate(
+            SCAN_HEAD,
+            &format!("{SCAN_HEAD}    container: ubuntu:24.04\n"),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "services on test",
+        &mutate(
+            TEST_HEAD,
+            &format!("{TEST_HEAD}    services:\n      db:\n        image: postgres:16\n"),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "a container mapping on plan",
+        &mutate(
+            PLAN_HEAD,
+            &format!(
+                "{PLAN_HEAD}    container:\n      image: ubuntu:24.04\n      options: --user root\n"
+            ),
+        ),
+        "n-container-services",
+    );
+    assert_fails_only(
+        "an empty container on scan",
+        &mutate(SCAN_HEAD, &format!("{SCAN_HEAD}    container:\n")),
+        "n-container-services",
+    );
+}
+
+#[test]
+fn the_checker_fails_a_runner_outside_its_list() {
+    let plan = |runs_on: &str| mutate(PLAN_HEAD, &format!("  plan:\n{runs_on}"));
+    assert_fails_only(
+        "self-hosted",
+        &plan("    runs-on: self-hosted\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "ubuntu-latest",
+        &plan("    runs-on: ubuntu-latest\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a block list",
+        &plan("    runs-on:\n      - self-hosted\n      - linux\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a mapping with group",
+        &plan("    runs-on:\n      group: my-runners\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "a mapping with labels",
+        &plan("    runs-on:\n      labels: ubuntu-24.04\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "an expression",
+        &plan("    runs-on: ${{ matrix.os }}\n"),
+        "o-runs-on",
+    );
+    assert_fails_only(
+        "an expression around the right name",
+        &plan("    runs-on: ${{ 'ubuntu-24.04' }}\n"),
+        "o-runs-on",
+    );
+    assert_fails_only("an empty runs-on", &plan("    runs-on:\n"), "o-runs-on");
+    assert_fails_only(
+        "a job with no runs-on",
+        &mutate(PLAN_HEAD, "  plan:\n"),
+        "o-runs-on",
+    );
+    // A flow list is outside the YAML subset: the parser refuses it before
+    // the rules run.
+    assert_fails(
+        "a flow list",
+        &plan("    runs-on: [self-hosted, linux]\n"),
+        "parse",
+    );
+}
+
+#[test]
+fn the_checker_fails_a_shell_that_is_not_exactly_bash() {
+    let step = |shell: &str| {
+        mutate(
+            SCAN_STEP,
+            &format!(
+                "      - name: Not built yet\n        shell: {shell}\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    assert_fails_only("bash -c true {0}", &step("bash -c true {0}"), "p-shell");
+    assert_fails_only("bash {0}", &step("bash {0}"), "p-shell");
+    assert_fails_only("Bash", &step("Bash"), "p-shell");
+    assert_fails_only("sh in a step", &step("sh"), "p-shell");
+    assert_fails_only("pwsh in a step", &step("pwsh"), "p-shell");
+    assert_fails_only("python in a step", &step("python"), "p-shell");
+    assert_fails_only(
+        "defaults.run.shell: sh in a job",
+        &mutate(
+            SCAN_HEAD,
+            &format!("{SCAN_HEAD}    defaults:\n      run:\n        shell: sh\n"),
+        ),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: bash -c true {0} in a job",
+        &mutate(
+            TEST_HEAD,
+            &format!("{TEST_HEAD}    defaults:\n      run:\n        shell: bash -c true {{0}}\n"),
+        ),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: pwsh in the workflow",
+        &mutate(TOP_DEFAULTS, "defaults:\n  run:\n    shell: pwsh\n"),
+        "p-shell",
+    );
+    assert_fails_only(
+        "defaults.run.shell: Bash in the workflow",
+        &mutate(TOP_DEFAULTS, "defaults:\n  run:\n    shell: Bash\n"),
+        "p-shell",
+    );
+    assert_fails_only(
+        "an empty shell in a step",
+        &mutate(
+            SCAN_STEP,
+            "      - name: Not built yet\n        shell:\n        run: |\n          echo \"::error::scan:",
+        ),
+        "p-shell",
+    );
+    // `shell: bash` itself is fine in a step (the workflow's is the real
+    // file's, and the test of a job's `defaults.run.shell: bash` is in the
+    // fix round below).
+    let ok = mutate(
+        SCAN_STEP,
+        "      - name: Not built yet\n        shell: bash\n        run: |\n          echo \"::error::scan:",
+    );
+    let o = check_text(&ok);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_an_if_on_a_step_of_scan_or_test() {
+    // Rule q (q-step-if) refuses a step `if` in every job; the tests here
+    // are the two jobs the first version of the rule covered.
+    let scan = |cond: &str| {
+        mutate(
+            SCAN_STEP,
+            &format!(
+                "      - name: Not built yet\n        if: {cond}\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    let test = |cond: &str| {
+        mutate(
+            TEST_STEP,
+            &format!(
+                "      - name: Not built yet\n        if: {cond}\n        run: |\n          echo \"::error::test:"
+            ),
+        )
+    };
+    assert_fails_only("if: false on scan", &scan("false"), "q-step-if");
+    assert_fails_only(
+        "if: ${{ false }} on test",
+        &test("${{ false }}"),
+        "q-step-if",
+    );
+    assert_fails_only(
+        "if: github.event_name == 'push' on test",
+        &test("github.event_name == 'push'"),
+        "q-step-if",
+    );
+    // `h` does not look at the steps of scan; whatever it says, the `q`
+    // line must be there.
+    assert_fails("if: always() on scan", &scan("always()"), "q-step-if");
+}
+
+// ---- the fix round 1 of R1b: characters and the rules p to t ----
+
+/// The mutated workflow gives exit 1 and exactly this one `FAIL` line.
+fn assert_only_line(name: &str, text: &str, line: &str) {
+    let o = check_text(text);
+    assert_eq!(
+        o.code, 1,
+        "{name}: expected a failure\n{}{}",
+        o.stdout, o.stderr
+    );
+    assert_eq!(o.stdout.trim_end(), line, "{name}");
+}
+
+/// The text is refused with `FAIL parse` at the line of the first `ch`.
+fn assert_char_refused(name: &str, text: &str, ch: char, what: &str) {
+    let at = text.find(ch).unwrap();
+    let line = text[..at].matches('\n').count() + 1;
+    assert_only_line(
+        name,
+        text,
+        &format!(
+            "FAIL parse: line {line}: the character U+{:04X} ({what}) is a line break, a space or an invisible character (only the space is allowed)",
+            ch as u32
+        ),
+    );
+}
+
+const ENV_LIST: &str = "GH_TOKEN, GH_REPO, TAG, VERSION, LATEST";
+const UPLOAD_PIN: &str =
+    "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0";
+
+#[test]
+fn the_checker_fails_a_character_yaml_reads_as_a_break_a_space_or_nothing() {
+    // U+2028, U+2029 and U+0085 are ordinary characters to this parser and a
+    // line break to YAML and GitHub: in a comment, a plain scalar and a `|`
+    // block.
+    for (ch, what) in [
+        ('\u{2028}', "LINE SEPARATOR"),
+        ('\u{2029}', "PARAGRAPH SEPARATOR"),
+        ('\u{85}', "unnamed"),
+    ] {
+        assert_char_refused(
+            "in a comment",
+            &mutate(
+                "name: release\n",
+                &format!("# a{ch}permissions: write-all\nname: release\n"),
+            ),
+            ch,
+            what,
+        );
+        assert_char_refused(
+            "in a plain scalar",
+            &mutate(
+                "      - name: List the tags and the Releases\n",
+                &format!("      - name: List the tags{ch}and the Releases\n"),
+            ),
+            ch,
+            what,
+        );
+        assert_char_refused(
+            "in a block",
+            &mutate(
+                "            *) echo \"::error::latest is neither",
+                &format!("            *) echo \"::error::{ch}latest is neither"),
+            ),
+            ch,
+            what,
+        );
+    }
+    assert_char_refused(
+        "a trailing NBSP after the runner",
+        &mutate(PLAN_HEAD, "  plan:\n    runs-on: ubuntu-24.04\u{a0}\n"),
+        '\u{a0}',
+        "NO-BREAK SPACE",
+    );
+    assert_char_refused(
+        "a BOM at the start",
+        &format!("\u{feff}{}", read(RELEASE)),
+        '\u{feff}',
+        "ZERO WIDTH NO-BREAK SPACE",
+    );
+    assert_char_refused(
+        "a bidi override in a comment",
+        &mutate("name: release\n", "# a\u{202e}b\nname: release\n"),
+        '\u{202e}',
+        "RIGHT-TO-LEFT OVERRIDE",
+    );
+    assert_char_refused(
+        "a zero-width space in a key",
+        &mutate("  group: release-", "  gro\u{200b}up: release-"),
+        '\u{200b}',
+        "ZERO WIDTH SPACE",
+    );
+    assert_only_line(
+        "a CRLF file",
+        &read(RELEASE).replace('\n', "\r\n"),
+        "FAIL parse: line 1: a carriage return",
+    );
+    // Bytes that are not UTF-8.
+    let mut bytes = b"# \xff\n".to_vec();
+    bytes.extend_from_slice(read(RELEASE).as_bytes());
+    let o = check_bytes(&bytes);
+    assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        o.stdout.trim_end(),
+        "FAIL parse: not UTF-8 (byte 2: invalid start byte)"
+    );
+    // The real file has `§` in its comments and still passes.
+    assert!(read(RELEASE).contains('§'));
+    let o = check_text(&read(RELEASE));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_an_env_name_outside_its_list() {
+    // bash reads BASH_ENV and SHELLOPTS before the script: an `env` entry at
+    // any level would make every `shell: bash` step exit 0 without running.
+    let top = |entry: &str| {
+        mutate(
+            "permissions:\n  contents: read\n\nconcurrency",
+            &format!("permissions:\n  contents: read\n\nenv:\n  {entry}\n\nconcurrency"),
+        )
+    };
+    let job = |entry: &str| mutate(PLAN_HEAD, &format!("{PLAN_HEAD}    env:\n      {entry}\n"));
+    let step = |entry: &str| {
+        mutate(
+            SCAN_STEP,
+            &format!(
+                "      - name: Not built yet\n        env:\n          {entry}\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    let line = |where_: &str, name: &str| {
+        format!("FAIL r-env-names: {where_}: the env name '{name}' is not one of {ENV_LIST}")
+    };
+    assert_only_line(
+        "BASH_ENV in the workflow",
+        &top("BASH_ENV: /tmp/e"),
+        &line("the workflow", "BASH_ENV"),
+    );
+    assert_only_line(
+        "BASH_ENV in a job",
+        &job("BASH_ENV: /tmp/e"),
+        &line("job plan", "BASH_ENV"),
+    );
+    assert_only_line(
+        "BASH_ENV in a step",
+        &step("BASH_ENV: /tmp/e"),
+        &line("job scan, step 0", "BASH_ENV"),
+    );
+    assert_only_line(
+        "SHELLOPTS in the workflow",
+        &top("SHELLOPTS: noexec"),
+        &line("the workflow", "SHELLOPTS"),
+    );
+    assert_only_line(
+        "SHELLOPTS in a job",
+        &job("SHELLOPTS: noexec"),
+        &line("job plan", "SHELLOPTS"),
+    );
+    assert_only_line(
+        "SHELLOPTS in a step",
+        &step("SHELLOPTS: noexec"),
+        &line("job scan, step 0", "SHELLOPTS"),
+    );
+    assert_only_line(
+        "PATH in a step",
+        &step("PATH: /tmp/evil"),
+        &line("job scan, step 0", "PATH"),
+    );
+    assert_only_line(
+        "bash_env in a job (the comparison is exact)",
+        &job("bash_env: /tmp/e"),
+        &line("job plan", "bash_env"),
+    );
+    assert_only_line(
+        "an env that is not a mapping",
+        &job("x").replace("    env:\n      x\n", "    env: ${{ fromJSON('{}') }}\n"),
+        "FAIL r-env-names: job plan: `env` is \"${{ fromJSON('{}') }}\", not a mapping",
+    );
+    // The names of the list pass at each level.
+    let o = check_text(&job("TAG: x"));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let o = check_text(&step("GH_TOKEN: x"));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_a_run_that_mentions_the_env_or_path_file() {
+    let run = |extra: &str| {
+        mutate(
+            "          echo \"::error::products: not built yet (FEAT-0347 unit R4)\"\n",
+            &format!(
+                "          echo \"::error::products: not built yet (FEAT-0347 unit R4)\"\n          {extra}\n"
+            ),
+        )
+    };
+    let line = |word: &str| {
+        format!(
+            "FAIL s-env-files: jobs/products/steps/0: the run text mentions {word}: a write there changes the environment or PATH of later steps"
+        )
+    };
+    assert_only_line(
+        "a write to $GITHUB_ENV",
+        &run("echo \"BASH_ENV=/tmp/e\" >> \"$GITHUB_ENV\""),
+        &line("GITHUB_ENV"),
+    );
+    assert_only_line(
+        "$GITHUB_PATH",
+        &run("echo /tmp/evil >> \"$GITHUB_PATH\""),
+        &line("GITHUB_PATH"),
+    );
+    assert_only_line(
+        "$github_env in lower case",
+        &run("echo x >> \"$github_env\""),
+        &line("github_env"),
+    );
+    // The real `plan` writes `$GITHUB_OUTPUT`, which is another file.
+    assert!(read(RELEASE).contains("GITHUB_OUTPUT"));
+}
+
+#[test]
+fn the_checker_requires_the_shell_of_the_workflow() {
+    // Without `defaults.run.shell: bash` GitHub runs `bash -e {0}`, with no
+    // pipefail.
+    let line = "FAIL p-shell: the workflow has no `defaults.run.shell: bash` (GitHub would run `bash -e {0}`, with no pipefail)";
+    assert_only_line("no defaults at all", &mutate(TOP_DEFAULTS, ""), line);
+    assert_only_line(
+        "defaults without run",
+        &mutate(
+            TOP_DEFAULTS,
+            "defaults:\n  run:\n    working-directory: .\n",
+        ),
+        line,
+    );
+    // A job's `defaults.run.shell: bash` is fine (the jobs stay "absent or
+    // exactly bash").
+    let o = check_text(&mutate(
+        SCAN_HEAD,
+        &format!("{SCAN_HEAD}    defaults:\n      run:\n        shell: bash\n"),
+    ));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_an_if_on_a_step_of_any_job() {
+    let step = "      - name: Download the draft and check the sums\n";
+    let with_if = |cond: &str| mutate(step, &format!("{step}        if: {cond}\n"));
+    let line = "FAIL q-step-if: job publish-release, step 4 has an `if`: a skipped step would not stop the job";
+    // A skipped check of the sums is not caught by `h` or `k`.
+    assert_only_line("if: false in publish-release", &with_if("false"), line);
+    assert_only_line(
+        "if: ${{ false }} in publish-release",
+        &with_if("${{ false }}"),
+        line,
+    );
+    assert_fails(
+        "if: always() in publish-release",
+        &with_if("always()"),
+        "q-step-if",
+    );
+    assert_only_line(
+        "an if on a step of plan",
+        &mutate(
+            "      - id: plan\n        run: |",
+            "      - id: plan\n        if: github.event_name == 'push'\n        run: |",
+        ),
+        "FAIL q-step-if: job plan, step 2 has an `if`: a skipped step would not stop the job",
+    );
+    // The `if` of the publishing job itself is not a step's.
+    assert!(read(RELEASE).contains(PUBLISH_IF_FULL));
+}
+
+#[test]
+fn the_checker_fails_a_with_key_outside_the_list_of_its_action() {
+    let line = |where_: &str, key: &str, action: &str, keys: &str| {
+        format!(
+            "FAIL t-with-keys: {where_}: the `with` key '{key}' is not one of {keys} for {action}"
+        )
+    };
+    let checkout = "fetch-depth, persist-credentials";
+    for key in ["repository: evil/x", "ref: refs/heads/evil", "token: x"] {
+        assert_only_line(
+            key,
+            &mutate(CHECKOUT, &format!("{CHECKOUT}\n          {key}")),
+            &line(
+                "job plan, step 0",
+                key.split(':').next().unwrap(),
+                "actions/checkout",
+                checkout,
+            ),
+        );
+    }
+    let artifact = "          name: archives\n          path: archives\n";
+    for key in ["run-id: 123", "github-token: x"] {
+        assert_only_line(
+            key,
+            &mutate(artifact, &format!("{artifact}          {key}\n")),
+            &line(
+                "job publish-release, step 2",
+                key.split(':').next().unwrap(),
+                "actions/download-artifact",
+                "name, path",
+            ),
+        );
+    }
+    let upload = |extra: &str| {
+        mutate(
+            "    steps:\n      - name: Not built yet\n        run: |\n          echo \"::error::scan:",
+            &format!(
+                "    steps:\n      - uses: {UPLOAD_PIN}\n        with:\n          name: x\n          path: y\n{extra}      - name: Not built yet\n        run: |\n          echo \"::error::scan:"
+            ),
+        )
+    };
+    assert_only_line(
+        "retention-days on upload-artifact",
+        &upload("          retention-days: 1\n"),
+        &line(
+            "job scan, step 0",
+            "retention-days",
+            "actions/upload-artifact",
+            "name, path, if-no-files-found",
+        ),
+    );
+    // The keys of the lists pass.
+    let o = check_text(&upload("          if-no-files-found: error\n"));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
 }
 
 // ---- scripts/dist-scan.py (FEAT-0347, unit R2, 23-distribution.md §10.5) ----

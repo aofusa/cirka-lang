@@ -10,6 +10,16 @@ keys `needs` and `tags`. Anything else (anchors, aliases, tags, other flow
 forms, `>` blocks, tabs, duplicate keys, a multi-line plain scalar, ...) is
 an error: an unknown construct is never skipped.
 
+The file is read as bytes and decoded as UTF-8, strictly (bytes that are not
+UTF-8 are `FAIL parse`). Newlines are not translated, so a carriage return is
+seen. Every character whose Unicode general category starts with `Z` or `C`,
+other than the space and the line feed, is refused with `FAIL parse` and its
+line number, comments included: a tab, a CR, U+2028, U+2029 and U+0085 (YAML
+parsers and GitHub break a line there, this parser does not, so a key could
+hide in a comment or a scalar), NBSP and the other Unicode spaces (Python's
+`strip()` drops them, YAML keeps them), the other controls, the BOM, zero-width
+and bidi characters.
+
 Then the rules, one line `FAIL <rule>: <detail>` for each violation, exit 1
 if there is any (2 for a usage error):
 
@@ -54,21 +64,74 @@ if there is any (2 for a usage error):
                       GitHub anything else is a string, and a non-empty
                       string is true
   l-job-chain         `scan` `needs` `archives`, `test` `needs` `scan`, and
-                      neither has an `if` (R8 relies on the chain)
+                      no job other than `publish-release` has an `if` (R8
+                      relies on the chain; an `if: false` on `plan`,
+                      `products` or `archives` would skip every later job and
+                      leave a green run with nothing built: fail-safe but
+                      silent)
   m-key-case          every key of a structural mapping is lower case: the
                       top level, everything under `on`, the job ids and each
                       job's mapping, `permissions`, `defaults` (and
                       `defaults.run`), `concurrency`, `environment`,
                       `strategy`, and each step's mapping. The keys of `env`,
                       `with` and `outputs` are names the workflow chooses and
-                      are exempt. The rule does not depend on how GitHub
+                      are still exempt from the lower-case rule (r and t
+                      restrict them to closed lists). The rule does not depend on how GitHub
                       treats the case of keys: a key that is not lower case
                       is refused, so that no other rule can be missed by it
+  n-container-services no job has a `container` or `services` key (any case,
+                      any value): either would run the steps, or run next to
+                      them, in an image of anyone's choosing
+  o-runs-on           every job's `runs-on` is a plain string in RUNNERS (today
+                      `ubuntu-24.04` only; a later unit that needs another
+                      hosted runner adds it there). Refused: any other name
+                      (`self-hosted`, `ubuntu-latest`, ...), a list, a mapping
+                      (`group:`/`labels:`), any `${{`, an empty value, and a
+                      missing `runs-on`
+  p-shell             a step's `shell` and a job's `defaults.run.shell` are
+                      absent or exactly `bash`; the workflow's
+                      `defaults.run.shell` is present and exactly `bash`
+                      (without it GitHub runs `bash -e {0}`, with no
+                      `pipefail`). GitHub runs `bash` as `bash --noprofile
+                      --norc -eo pipefail {0}`; any other value is a custom
+                      command (`bash -c true {0}` makes every step a no-op
+                      that passes, `bash {0}` drops `-e` and `pipefail`), so
+                      `sh`, `pwsh`, `python`, `Bash` and those two fail
+  q-step-if           no step of any job has an `if`, with or without `${{`:
+                      `if: false` skips the step (the check of the sums of
+                      `publish-release`, a stub of `scan`) and the job still
+                      passes. A later unit that needs a step `if` changes this
+                      rule. (l-job-chain keeps the job `if` off every job but `publish-release`)
+  r-env-names         every name in an `env` mapping (the workflow's, a job's,
+                      a step's) is in ENV_NAMES, compared exactly (today
+                      `GH_TOKEN`, `GH_REPO`, `TAG`, `VERSION`, `LATEST`; a
+                      later unit that needs a name adds it there). bash reads
+                      `BASH_ENV` and `SHELLOPTS` before the script, so an
+                      `env` entry could make every `shell: bash` step exit 0
+                      without running; `PATH` and the like are as bad. An
+                      `env` that is not a mapping is refused
+  s-env-files         no `run` text mentions `GITHUB_ENV` or `GITHUB_PATH`, in
+                      any case: a step that writes there changes the
+                      environment or the `PATH` of the later steps. A textual
+                      guard: it matches the text of `run` and guards against
+                      accidents, not against a `run` that builds the name
+                      indirectly (a `run` can do anything, and its text is
+                      reviewed)
+  t-with-keys         a step's `with` keys are in the list of that action
+                      (WITH_KEYS: checkout `fetch-depth` and
+                      `persist-credentials`; download-artifact `name` and
+                      `path`; upload-artifact `name`, `path` and
+                      `if-no-files-found`), compared exactly. So `repository`,
+                      `ref`, `token`, `ssh-key`, `run-id`, `github-token`,
+                      `pattern` ... are refused until a unit adds them:
+                      release.yml builds its own products, so a download from
+                      another run must not pass
 """
 
 import os
 import re
 import sys
+import unicodedata
 
 WRITERS_OK = {
     "contents": {"publish-release"},
@@ -76,6 +139,14 @@ WRITERS_OK = {
     "id-token": {"publish-image"},
     "attestations": {"publish-image"},
 }
+RUNNERS = ("ubuntu-24.04",)
+ENV_NAMES = ("GH_TOKEN", "GH_REPO", "TAG", "VERSION", "LATEST")
+WITH_KEYS = {
+    "actions/checkout": ("fetch-depth", "persist-credentials"),
+    "actions/download-artifact": ("name", "path"),
+    "actions/upload-artifact": ("name", "path", "if-no-files-found"),
+}
+ENV_FILE_RE = re.compile(r"GITHUB_(?:ENV|PATH)", re.I)
 ACTIONS = ("actions/checkout", "actions/upload-artifact", "actions/download-artifact")
 FLOW_KEYS = ("needs", "tags")
 KEY_RE = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +(.*))?")
@@ -175,10 +246,17 @@ def scalar(text, where, key):
 
 class Parser:
     def __init__(self, text):
-        if "\t" in text:
-            raise YamlError("a tab character (only spaces are allowed)")
-        if "\r" in text:
-            raise YamlError("a carriage return")
+        for n, line in enumerate(text.split("\n"), 1):
+            for c in line:
+                if c == "\t":
+                    raise YamlError(f"line {n}: a tab character (only spaces are allowed)")
+                if c == "\r":
+                    raise YamlError(f"line {n}: a carriage return")
+                if c != " " and unicodedata.category(c)[0] in "ZC":
+                    raise YamlError(
+                        f"line {n}: the character U+{ord(c):04X} ({unicodedata.name(c, 'unnamed')}) "
+                        "is a line break, a space or an invisible character (only the space is allowed)"
+                    )
         self.lines = text.split("\n")
         self.i = 0
 
@@ -646,7 +724,9 @@ def check(doc, ci_path):
             continue
         if dep not in as_list(job.get("needs")):
             fail("l-job-chain", f"job {name}: needs {as_list(job.get('needs'))} lacks {dep}")
-        if "if" in job:
+
+    for name, job in jobs.items():
+        if name != "publish-release" and isinstance(job, dict) and "if" in job:
             fail("l-job-chain", f"job {name} has an `if`: {job['if']!r}")
 
     # m
@@ -686,6 +766,114 @@ def check(doc, ci_path):
     if isinstance(raw_jobs, dict):
         lower("jobs", raw_jobs)
 
+    # n
+    for name, job in jobs.items():
+        for key in job:
+            if key.lower() in ("container", "services"):
+                fail("n-container-services", f"job {name} has `{key}`: the steps would run in, or next to, an image of anyone's choosing")
+
+    # o
+    for name, job in jobs.items():
+        if "runs-on" not in job:
+            fail("o-runs-on", f"job {name} has no `runs-on`")
+            continue
+        runner = job["runs-on"]
+        if not isinstance(runner, str):
+            fail("o-runs-on", f"job {name}: runs-on is {runner!r}, not a plain string")
+        elif "${{" in runner or runner not in RUNNERS:
+            fail("o-runs-on", f"job {name}: runs-on is {runner!r}, not one of {', '.join(RUNNERS)}")
+
+    # p
+    def shells(where, mapping):
+        if isinstance(mapping, dict):
+            for key, value in mapping.items():
+                if key.lower() == "shell" and value != "bash":
+                    fail("p-shell", f"{where}: shell is {value!r}, not exactly bash")
+
+    def defaults_run(where, mapping):
+        if not isinstance(mapping, dict):
+            return
+        for dkey, dval in mapping.items():
+            if dkey.lower() == "defaults" and isinstance(dval, dict):
+                for rkey, rval in dval.items():
+                    if rkey.lower() == "run":
+                        shells(f"{where} defaults.run", rval)
+
+    defaults_run("the workflow", doc)
+    top_shells = [
+        rv.get(sk)
+        for dk, dv in doc.items()
+        if dk.lower() == "defaults" and isinstance(dv, dict)
+        for rk, rv in dv.items()
+        if rk.lower() == "run" and isinstance(rv, dict)
+        for sk in rv
+        if sk.lower() == "shell"
+    ]
+    if not top_shells:
+        fail("p-shell", "the workflow has no `defaults.run.shell: bash` (GitHub would run `bash -e {0}`, with no pipefail)")
+    for name, job in jobs.items():
+        defaults_run(f"job {name}", job)
+        for n, step in enumerate(as_list(job.get("steps"))):
+            shells(f"job {name}, step {n}", step)
+
+    # q
+    for name, job in jobs.items():
+        for n, step in enumerate(as_list(job.get("steps"))):
+            if isinstance(step, dict) and any(k.lower() == "if" for k in step):
+                fail("q-step-if", f"job {name}, step {n} has an `if`: a skipped step would not stop the job")
+
+    # r
+    def env_names(where, mapping):
+        if not isinstance(mapping, dict):
+            return
+        for key, env in mapping.items():
+            if key.lower() != "env":
+                continue
+            if env is None:
+                continue
+            if not isinstance(env, dict):
+                fail("r-env-names", f"{where}: `env` is {env!r}, not a mapping")
+                continue
+            for var in env:
+                if var not in ENV_NAMES:
+                    fail("r-env-names", f"{where}: the env name {var!r} is not one of {', '.join(ENV_NAMES)}")
+
+    env_names("the workflow", doc)
+    for name, job in jobs.items():
+        env_names(f"job {name}", job)
+        for n, step in enumerate(as_list(job.get("steps"))):
+            env_names(f"job {name}, step {n}", step)
+
+    # s
+    for path, k, v in walk(doc):
+        if k == "run" and isinstance(v, str):
+            m = ENV_FILE_RE.search(v)
+            if m:
+                fail("s-env-files", f"{'/'.join(str(x) for x in path)}: the run text mentions {m.group(0)}: a write there changes the environment or PATH of later steps")
+
+    # t
+    for name, job in jobs.items():
+        for n, step in enumerate(as_list(job.get("steps"))):
+            if not isinstance(step, dict):
+                continue
+            for key, withs in step.items():
+                if key.lower() != "with":
+                    continue
+                where = f"job {name}, step {n}"
+                uses = step.get("uses")
+                m = re.match(r"([^@\s]+)@", uses) if isinstance(uses, str) else None
+                if m is None:
+                    fail("t-with-keys", f"{where}: a `with` on a step without a `uses@` (c-uses judges the `uses`)")
+                elif m.group(1) in WITH_KEYS:
+                    if withs is None:
+                        continue
+                    if not isinstance(withs, dict):
+                        fail("t-with-keys", f"{where}: `with` is {withs!r}, not a mapping")
+                        continue
+                    for wk in withs:
+                        if wk not in WITH_KEYS[m.group(1)]:
+                            fail("t-with-keys", f"{where}: the `with` key {wk!r} is not one of {', '.join(WITH_KEYS[m.group(1)])} for {m.group(1)}")
+
     return fails
 
 
@@ -706,8 +894,12 @@ def main(argv):
     if ci is None:
         ci = os.path.join(os.path.dirname(os.path.abspath(path)), "ci.yml")
     try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            data = f.read()
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise YamlError(f"not UTF-8 (byte {e.start}: {e.reason})")
         doc = Parser(text).parse()
         fails = check(doc, ci)
     except YamlError as e:
