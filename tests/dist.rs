@@ -380,6 +380,57 @@ fn plan_checks_that_the_commit_of_the_tag_is_in_main() {
     );
     assert!(o.stderr.contains(&f.off_main), "{}", o.stderr);
     assert!(o.stderr.contains("main"), "{}", o.stderr);
+    // The object id of an annotated tag (the commit is resolved first): on
+    // main it is accepted, off main it is refused and named.
+    git(
+        &f.dir,
+        &[
+            "-c",
+            "tag.gpgsign=false",
+            "tag",
+            "-a",
+            "-m",
+            "on main",
+            "t-main",
+            &f.on_main,
+        ],
+    );
+    git(
+        &f.dir,
+        &[
+            "-c",
+            "tag.gpgsign=false",
+            "tag",
+            "-a",
+            "-m",
+            "off main",
+            "t-side",
+            &f.off_main,
+        ],
+    );
+    let t_main = git(&f.dir, &["rev-parse", "t-main"]);
+    let t_side = git(&f.dir, &["rev-parse", "t-side"]);
+    assert_ne!(t_main, f.on_main, "t-main must be a tag object");
+    let o = f.run("cirkalang-v0.1.1", &t_main, "main");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let o = f.run("cirkalang-v0.1.1", &t_side, "main");
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(
+        o.stderr.starts_with("release-plan: ancestor: "),
+        "{}",
+        o.stderr
+    );
+    assert!(o.stderr.contains(&f.off_main), "{}", o.stderr);
+    // An object that is not a commit (a tree) is refused, naming the value.
+    let tree = git(&f.dir, &["rev-parse", &format!("{}^{{tree}}", f.main_tip)]);
+    let o = f.run("cirkalang-v0.1.1", &tree, "main");
+    assert_eq!(o.code, 1, "{}", o.stdout);
+    assert!(
+        o.stderr.starts_with("release-plan: ancestor: "),
+        "{}",
+        o.stderr
+    );
+    assert!(o.stderr.contains(&tree), "{}", o.stderr);
     // A commit that does not exist, a main that does not exist, and ids that
     // are not 40 lower-case hex digits.
     let missing = "1".repeat(40);
@@ -753,6 +804,11 @@ fn the_checker_fails_a_publishing_job_without_its_gate() {
         "d-publish-gate",
     );
     assert_fails(
+        "an if without the plan's publish output",
+        &mutate(" && needs.plan.outputs.publish == 'true'", ""),
+        "d-publish-gate",
+    );
+    assert_fails(
         "no if",
         &mutate(
             "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cirkalang-v') && needs.plan.outputs.publish == 'true'\n",
@@ -830,6 +886,46 @@ fn the_checker_fails_other_triggers_concurrency_and_secrets() {
         &mutate(
             "          GH_REPO: ${{ github.repository }}\n        run: |\n          set -euo pipefail\n          git fetch",
             "          GH_REPO: ${{ github.repository }}\n          X: ${{ secrets.X }}\n        run: |\n          set -euo pipefail\n          git fetch",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "a secret by index",
+        &mutate(
+            "          GH_REPO: ${{ github.repository }}\n        run: |\n          set -euo pipefail\n          git fetch",
+            "          GH_REPO: ${{ github.repository }}\n          X: ${{ secrets['X'] }}\n        run: |\n          set -euo pipefail\n          git fetch",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "all the secrets",
+        &mutate(
+            "          GH_REPO: ${{ github.repository }}\n        run: |\n          set -euo pipefail\n          git fetch",
+            "          GH_REPO: ${{ github.repository }}\n          X: ${{ toJSON(secrets) }}\n        run: |\n          set -euo pipefail\n          git fetch",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "the token by index in a stub",
+        &mutate(
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n",
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n    env:\n      T: ${{ github['token'] }}\n",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "the token with spaces in a stub",
+        &mutate(
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n",
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n    env:\n      T: ${{ github . token }}\n",
+        ),
+        "g-secrets-token",
+    );
+    assert_fails(
+        "the token by index in the products of the workflow",
+        &mutate(
+            "concurrency:\n  group:",
+            "env:\n  T: ${{ github['token'] }}\n\nconcurrency:\n  group:",
         ),
         "g-secrets-token",
     );
@@ -925,6 +1021,134 @@ fn the_checker_fails_a_gate_that_a_failed_job_could_pass() {
             "          set -euo pipefail\n          echo \"${{ github.ref }}\"\n          if [ \"$GITHUB_EVENT_NAME\" = push ]",
         ),
         "j-run-expressions",
+    );
+}
+
+#[test]
+fn the_checker_fails_an_expression_in_shell_or_working_directory() {
+    // Rule j covers `run`, `shell` and `working-directory`, on a step, in the
+    // `defaults.run` of a job and in the one of the workflow.
+    assert_fails(
+        "an expression in the shell of the workflow",
+        &mutate(
+            "defaults:\n  run:\n    shell: bash\n",
+            "defaults:\n  run:\n    shell: bash ${{ github.ref_name }} {0}\n",
+        ),
+        "j-run-expressions",
+    );
+    assert_fails(
+        "an expression in the working-directory of a step",
+        &mutate(
+            "      - name: Not built yet\n        run: |\n          echo \"::error::scan:",
+            "      - name: Not built yet\n        working-directory: ${{ github.ref_name }}\n        run: |\n          echo \"::error::scan:",
+        ),
+        "j-run-expressions",
+    );
+    assert_fails(
+        "an expression in the defaults.run of a job",
+        &mutate(
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n",
+            "  products:\n    needs: [plan]\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        working-directory: ${{ github.ref_name }}\n",
+        ),
+        "j-run-expressions",
+    );
+    assert_fails(
+        "an expression in the shell of a step",
+        &mutate(
+            "      - name: Publish the Release\n",
+            "      - name: Publish the Release\n        shell: bash ${{ github.ref_name }}\n",
+        ),
+        "j-run-expressions",
+    );
+}
+
+#[test]
+fn the_checker_fails_an_if_that_is_a_string_template() {
+    // On GitHub an `if` with `${{ }}` and other text around it is a string,
+    // and a non-empty string is true.
+    assert_fails(
+        "the gate with a template inside it",
+        &mutate(
+            PUBLISH_IF_FULL,
+            "    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cirkalang-v') && ${{ needs.plan.outputs.publish == 'true' }}",
+        ),
+        "k-if-template",
+    );
+    assert_fails(
+        "a step with a template and text",
+        &mutate(
+            "      - name: Publish the Release\n",
+            "      - name: Publish the Release\n        if: ${{ success() }} || true\n",
+        ),
+        "k-if-template",
+    );
+    assert_fails(
+        "two templates",
+        &mutate(
+            "      - name: Publish the Release\n",
+            "      - name: Publish the Release\n        if: ${{ success() }} && ${{ true }}\n",
+        ),
+        "k-if-template",
+    );
+    assert_fails(
+        "text before the template",
+        &mutate(
+            "  test:\n    needs: [scan]\n",
+            "  test:\n    needs: [scan]\n    if: true && ${{ true }}\n",
+        ),
+        "k-if-template",
+    );
+    // The gate as exactly one `${{ }}` is fine.
+    let wrapped = format!(
+        "    if: ${{{{ {} }}}}",
+        PUBLISH_IF_FULL.trim_start_matches("    if: ")
+    );
+    let o = check_text(&mutate(PUBLISH_IF_FULL, &wrapped));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+}
+
+#[test]
+fn the_checker_fails_a_broken_chain_of_scan_and_test() {
+    // R8 relies on archives -> scan -> test -> publish-release.
+    assert_fails(
+        "a scan without needs",
+        &mutate(
+            "  scan:\n    needs: [archives]\n    runs-on: ubuntu-24.04\n",
+            "  scan:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo trivial\n  real-scan:\n    needs: [archives]\n    runs-on: ubuntu-24.04\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "a test that does not need scan",
+        &mutate(
+            "  test:\n    needs: [scan]\n",
+            "  test:\n    needs: [archives]\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "an if on test",
+        &mutate(
+            "  test:\n    needs: [scan]\n",
+            "  test:\n    needs: [scan]\n    if: github.event_name == 'push'\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "an if on scan",
+        &mutate(
+            "  scan:\n    needs: [archives]\n",
+            "  scan:\n    needs: [archives]\n    if: github.event_name == 'push'\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "no scan job",
+        &mutate(
+            "  scan:\n    needs: [archives]\n",
+            "  scan-renamed:\n    needs: [archives]\n",
+        ),
+        "l-job-chain",
     );
 }
 

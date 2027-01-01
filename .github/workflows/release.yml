@@ -23,8 +23,8 @@
 #
 # Only actions/checkout, actions/upload-artifact and actions/download-artifact
 # are used, at the SHAs of ci.yml; no cache, no third-party action, no
-# `secrets.*`. Values reach a script through `env:`, never as `${{ }}` inside
-# `run:`.
+# repository secret. Values reach a script through `env:`, never as `${{ }}`
+# inside `run:`.
 name: release
 
 on:

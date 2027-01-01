@@ -23,21 +23,32 @@ if there is any (2 for a usage error):
                       lower-case SHA equal to the one ci.yml uses
   d-publish-gate      a job with a write permission `needs` scan and test,
                       has `environment: release`, an `if` that requires
-                      `github.event_name == 'push'` and
-                      `startsWith(github.ref, 'refs/tags/cirkalang-v')` as
-                      `&&` conjuncts (no `||`, no `!`), and nothing of
-                      `inputs.` or `workflow_dispatch` in it
+                      `github.event_name == 'push'`,
+                      `startsWith(github.ref, 'refs/tags/cirkalang-v')` and
+                      `needs.plan.outputs.publish == 'true'` as `&&`
+                      conjuncts (no `||`, no `!`), and nothing of `inputs.`
+                      or `workflow_dispatch` in it
   e-triggers          `push` with `tags` (and nothing else) and
                       `workflow_dispatch` only
   f-concurrency       `concurrency.cancel-in-progress` is false, and no other
                       `cancel-in-progress` is true
-  g-secrets-token     no `secrets.` and no `secrets` key; `github.token` only
-                      in a job with a write permission and in `plan`
+  g-secrets-token     the word `secrets` nowhere (`secrets.X`, `secrets['X']`,
+                      `toJSON(secrets)`, a key); `github.token` and
+                      `github['token']` only in a job with a write
+                      permission and in `plan`
   h-if-functions      the `if` of a job with a write permission, of its steps
                       and of the jobs it (transitively) needs has none of
                       `always()`, `failure()`, `cancelled()`
   i-continue-on-error no `continue-on-error` at any level
-  j-run-expressions   no `${{` in a `run` value
+  j-run-expressions   no `${{` in a `run`, `shell` or `working-directory`
+                      value (on steps, in `defaults.run` of a job or of the
+                      workflow)
+  k-if-template       an `if` (of a job or a step) that has `${{` is exactly
+                      one `${{ ... }}` (no text around it, no second one): on
+                      GitHub anything else is a string, and a non-empty
+                      string is true
+  l-job-chain         `scan` `needs` `archives`, `test` `needs` `scan`, and
+                      neither has an `if` (R8 relies on the chain)
 """
 
 import os
@@ -57,6 +68,10 @@ USES_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})")
 STATUS_FN_RE = re.compile(r"\b(always|failure|cancelled)\s*\(", re.I)
 NEED_PUSH = "github.event_name=='push'"
 NEED_TAG = "startsWith(github.ref,'refs/tags/cirkalang-v')"
+NEED_PUBLISH = "needs.plan.outputs.publish=='true'"
+SECRETS_RE = re.compile(r"\bsecrets\b", re.I)
+TOKEN_RE = re.compile(r"\bgithub\s*(?:\.\s*token\b|\[\s*['\"]token['\"]\s*\])", re.I)
+EXPR_KEYS = ("run", "shell", "working-directory")
 
 
 def whole(rx, text):
@@ -479,7 +494,7 @@ def check(doc, ci_path):
         if "inputs." in sq or "workflow_dispatch" in sq:
             fail("d-publish-gate", f"job {name}: the `if` mentions inputs or workflow_dispatch: {cond!r}")
         parts = conjuncts(sq)
-        for need in (NEED_PUSH, NEED_TAG):
+        for need in (NEED_PUSH, NEED_TAG, NEED_PUBLISH):
             if need not in parts:
                 fail("d-publish-gate", f"job {name}: the `if` lacks the conjunct {need} in {cond!r}")
 
@@ -507,16 +522,16 @@ def check(doc, ci_path):
 
     # g
     for s in strings(doc):
-        if "secrets." in s:
-            fail("g-secrets-token", f"`secrets.` in {s!r}")
+        if SECRETS_RE.search(s):
+            fail("g-secrets-token", f"`secrets` in {s!r}")
     for path, k, v in walk(doc):
         if k == "secrets":
             fail("g-secrets-token", f"a `secrets` key at {'/'.join(str(x) for x in path)}")
     for key in doc:
-        if key != "jobs" and any("github.token" in s for s in strings(doc[key])):
+        if key != "jobs" and any(TOKEN_RE.search(s) for s in strings(doc[key])):
             fail("g-secrets-token", f"github.token outside a job (in `{key}`)")
     for name, job in jobs.items():
-        if name != "plan" and name not in writers and any("github.token" in s for s in strings(job)):
+        if name != "plan" and name not in writers and any(TOKEN_RE.search(s) for s in strings(job)):
             fail("g-secrets-token", f"job {name} uses github.token but has no write permission and is not plan")
 
     # h
@@ -539,8 +554,30 @@ def check(doc, ci_path):
 
     # j
     for path, k, v in walk(doc):
-        if k == "run" and isinstance(v, str) and "${{" in v:
-            fail("j-run-expressions", f"`${{{{` in a run value at {'/'.join(str(x) for x in path)}: pass it through env")
+        if k in EXPR_KEYS and isinstance(v, str) and "${{" in v:
+            fail("j-run-expressions", f"`${{{{` in a {k} value at {'/'.join(str(x) for x in path)}: pass it through env")
+
+    # k
+    for name, job in jobs.items():
+        conds = [("job", job.get("if"))]
+        conds += [(f"step {n}", s.get("if")) for n, s in enumerate(as_list(job.get("steps"))) if isinstance(s, dict)]
+        for what, cond in conds:
+            if isinstance(cond, str) and "${{" in cond:
+                text = cond.strip()
+                inner = text[3:-2]
+                if not (text.startswith("${{") and text.endswith("}}") and len(text) >= 5) or "${{" in inner or "}}" in inner:
+                    fail("k-if-template", f"job {name}, {what}: the `if` is a string template, not one `${{{{ }}}}`: {cond!r}")
+
+    # l
+    for name, dep in (("scan", "archives"), ("test", "scan")):
+        job = jobs.get(name)
+        if job is None:
+            fail("l-job-chain", f"no job {name}")
+            continue
+        if dep not in as_list(job.get("needs")):
+            fail("l-job-chain", f"job {name}: needs {as_list(job.get('needs'))} lacks {dep}")
+        if "if" in job:
+            fail("l-job-chain", f"job {name} has an `if`: {job['if']!r}")
 
     return fails
 

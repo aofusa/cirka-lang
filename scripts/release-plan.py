@@ -14,7 +14,10 @@ Tag mode (a push of a tag `cirkalang-v0.x.y`):
      `[workspace.package] version` of Cargo.toml (a `-dev` version is
      refused: the release commit bumps it);
   3. CHANGELOG.md has a line exactly `## CirkaLang v<version>`;
-  4. the commit of the tag is an ancestor of REF (`origin/main`);
+  4. the commit of the tag is an ancestor of REF (`origin/main`); SHA may be
+     a commit id or the object id of an annotated tag (it is resolved with
+     `git rev-parse --verify --quiet SHA^{commit}`; if that fails the plan
+     stops);
   5. no Release of that version exists (FILE of --releases): a Release is
      never overwritten;
   6. `latest=true` only when the version is higher, numerically, than every
@@ -106,8 +109,22 @@ def check_ancestor(commit, main_ref):
     if not main_ref or main_ref.startswith("-"):
         raise Refused("ancestor", f"the ref {main_ref!r} is not a ref")
     try:
+        # A commit id, or the object id of an annotated tag: peel it first.
+        p = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as e:
+        raise Refused("ancestor", f"cannot run git: {e}")
+    resolved = p.stdout.strip()
+    if p.returncode != 0 or not whole(SHA_RE, resolved):
+        raise Refused("ancestor", f"the value {commit!r} is not a commit (git rev-parse failed)")
+    named = commit if resolved == commit else f"{resolved} (of {commit})"
+    try:
         r = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", commit, main_ref],
+            ["git", "merge-base", "--is-ancestor", resolved, main_ref],
             capture_output=True,
             text=True,
             check=False,
@@ -117,10 +134,10 @@ def check_ancestor(commit, main_ref):
     if r.returncode == 0:
         return
     if r.returncode == 1:
-        raise Refused("ancestor", f"the commit {commit} of the tag is not an ancestor of {main_ref}")
+        raise Refused("ancestor", f"the commit {named} of the tag is not an ancestor of {main_ref}")
     raise Refused(
         "ancestor",
-        f"git could not compare {commit} with {main_ref} (exit {r.returncode}): {r.stderr.strip()}",
+        f"git could not compare {named} with {main_ref} (exit {r.returncode}): {r.stderr.strip()}",
     )
 
 
