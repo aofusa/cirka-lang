@@ -118,6 +118,46 @@
 #                            needs and fails above 2.34 and 3.4.30 (23 section
 #                            6.1), and uploaded in cross-linux (bin/cirka and
 #                            lib/cirka/rt/), the files of the linux products
+#   ci-dist: archives        also build the three archives of a Release in the job
+#                            `dist` (FEAT-0347, R5c; 23-distribution.md section
+#                            10.2), from the products of this run's cross jobs:
+#                            `ci-cross` must hold `linux`, `windows-mingw` and
+#                            `macos-runtime` (the plan names what is missing).
+#                            The job runs after them (`needs: [plan, cross]`,
+#                            when the cross job succeeded): scripts/dist-products.sh
+#                            --from, scripts/dist-archive.sh in the image of
+#                            docker/Dockerfile.dist-tools (built in the job,
+#                            pushed nowhere; the pinned llvm-mingw downloads are
+#                            cached by the hash of dist/pins.toml) and
+#                            scripts/dist-scan.py over the three archives
+#                            unpacked. Uploads dist-archives (the archives, their
+#                            .sha256 and SHA256SUMS) and dist-logs, and a step
+#                            summary of the sizes and the scan. Until R7's
+#                            dist/manifest.txt, dist/external.files.sha256 and
+#                            dist/licences.txt are in the tree, the scan uses
+#                            stand-ins made from the tree and its verdict does not
+#                            fail the job. No secret, no write permission: the
+#                            job has `contents: read` and `actions: read` (to read
+#                            another run's artifacts), and no other job has
+#                            `actions:`
+#   ci-dist: archives from <run-id>
+#                            the same with the products of the earlier run
+#                            <run-id> (1 to 20 digits, nothing else; D6), so that
+#                            a unit iterates on the archives without rebuilding
+#                            (a full run takes hours; its artifacts are kept 7
+#                            days). No condition on `ci-cross`. Before any
+#                            download the job checks with `gh api` that the run
+#                            belongs to this repository and is completed with
+#                            the conclusion success, and prints its head SHA and
+#                            branch; dist-products.sh then gets
+#                            --allow-commit-mismatch (the products were built
+#                            from another commit than this checkout's HEAD; the
+#                            library and the header come from this checkout).
+#                            Refused with ci-mode: bless, ci-bench,
+#                            ci-bootstrap-measure and ci-dense-bench. The job
+#                            counts toward the jobs at a time (beside ci-cross it
+#                            shares that one job: it starts when the cross jobs
+#                            are done)
 #
 #   ci-bench: <sha>          compare the native speed of the pushed commit with
 #                            the commit <sha> (a full 40-hex SHA, reachable on
@@ -222,7 +262,8 @@
 # most 6 jobs at a time; restores target/, never recompiles; starts only when
 # fmt, clippy and build passed) -> report (totals, the check of the shards,
 # summary); bench (only with ci-bench) runs after fmt, beside clippy and the
-# build. fmt and clippy are the lint of a test-mode run (FEAT-1037): in
+# build; dist (only with ci-dist) runs after cross, or alone with an earlier run's
+# products. fmt and clippy are the lint of a test-mode run (FEAT-1037): in
 # bless mode lint stays a job of the test matrix after the build (it formats
 # the sources for patch-lint), and a run whose ci-shards leave lint out has
 # neither. At most 3 jobs of a run are at work at once on a lane (clippy and
@@ -272,6 +313,8 @@ jobs:
       cross: ${{ steps.plan.outputs.cross }}
       cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
+      dist: ${{ steps.plan.outputs.dist }}
+      dist_run: ${{ steps.plan.outputs.dist_run }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -871,6 +914,234 @@ jobs:
         with:
           name: cross-logs-${{ matrix.os }}${{ matrix.sdk == 'bundled' && '-bundled-sdk' || '' }}
           path: ${{ runner.temp }}/cross-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The three archives of a Release, from the products of the cross jobs (the
+  # `ci-cross` of this run, or the earlier run that `ci-dist: archives from
+  # <run-id>` names, D6) (FEAT-0347, R5c; 23 section 10.2). It is the mirror
+  # of release.yml's `archives` and `scan` jobs, which call the same scripts:
+  # scripts/dist-products.sh --from, scripts/dist-archive.sh (in the image of
+  # docker/Dockerfile.dist-tools, built here and pushed nowhere) and
+  # scripts/dist-scan.py (on the runner: it needs binutils' readelf). It has no
+  # secret and no write permission: `actions: read` is for reading another
+  # run's artifacts and is on this job only.
+  dist:
+    needs: [plan, cross]
+    if: ${{ !cancelled() && needs.plan.outputs.dist != '' && (needs.plan.outputs.dist_run != '' || needs.cross.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Through the environment: the values are data, not script. `DIST_RUN`
+      # is empty when the products are this run's own.
+      DIST_RUN: ${{ needs.plan.outputs.dist_run }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          scripts/ci-host.sh free-disk
+          mkdir -p "$RUNNER_TEMP/dist-logs" "$RUNNER_TEMP/cross" "$RUNNER_TEMP/dist-cache" "$RUNNER_TEMP/dist-tmp" "$RUNNER_TEMP/archives"
+      # Before any download: the run is of this repository and it passed.
+      - name: Check the earlier run
+        if: ${{ needs.plan.outputs.dist_run != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$DIST_RUN" in
+            '' | *[!0-9]*) echo "::error::the run id is not digits"; exit 1 ;;
+          esac
+          if [ "${#DIST_RUN}" -gt 20 ]; then echo "::error::the run id is longer than 20 digits"; exit 1; fi
+          info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DIST_RUN" \
+            --jq '[.repository.full_name, (.head_repository.full_name // "-"), .status, (.conclusion // "-"), .head_sha, (.head_branch // "-")] | @tsv')"
+          IFS=$'\t' read -r repo head_repo status conclusion sha branch <<< "$info"
+          {
+            echo "run $DIST_RUN: $repo, head sha $sha, head branch $branch, $status, $conclusion"
+          } | tee "$RUNNER_TEMP/dist-logs/run-check.log"
+          if [ "$repo" != "$GITHUB_REPOSITORY" ] || [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::run $DIST_RUN does not belong to this repository"
+            exit 1
+          fi
+          if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+            echo "::error::run $DIST_RUN is not completed with the conclusion success"
+            exit 1
+          fi
+      # The products of the cross jobs: this run's own, or the earlier run's.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cross-linux
+          path: ${{ runner.temp }}/cross/linux
+          run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cross-windows-mingw
+          path: ${{ runner.temp }}/cross/windows-mingw
+          run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cross-macos
+          path: ${{ runner.temp }}/cross/macos
+          run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Version and commit time
+        id: ver
+        run: |
+          set -euo pipefail
+          # The version of crates/cirka/Cargo.toml (it inherits the workspace's).
+          version="$(python3 -I -B - <<'PY'
+          import re
+          import tomllib
+
+          with open("crates/cirka/Cargo.toml", "rb") as f:
+              v = tomllib.load(f)["package"]["version"]
+          if isinstance(v, dict):
+              if v != {"workspace": True}:
+                  raise SystemExit("crates/cirka/Cargo.toml: version is neither a string nor workspace = true")
+              with open("Cargo.toml", "rb") as f:
+                  v = tomllib.load(f)["workspace"]["package"]["version"]
+          if not re.search(r"\A(?:[0-9]+\.[0-9]+\.[0-9]+(-dev)?)\Z", v):
+              raise SystemExit("the version is not N.N.N or N.N.N-dev")
+          print(v)
+          PY
+          )"
+          epoch="$(git log -1 --format=%ct HEAD)"
+          case "$epoch" in '' | *[!0-9]*) echo "::error::no commit time"; exit 1 ;; esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          echo "archives of version $version, time $epoch (HEAD's commit time)"
+      - name: Arrange the products
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ -n "$DIST_RUN" ]; then flags+=(--allow-commit-mismatch); echo "the products are those of run $DIST_RUN: --allow-commit-mismatch (their commit.txt is not this checkout's HEAD)"; fi
+          scripts/dist-products.sh --os all --from "$RUNNER_TEMP/cross" --out "$RUNNER_TEMP/products" ${flags[@]+"${flags[@]}"} 2>&1 \
+            | tee "$RUNNER_TEMP/dist-logs/products.log"
+      - name: Build the tools image
+        run: |
+          set -o pipefail
+          docker build --progress=plain -f docker/Dockerfile.dist-tools -t cirka-dist-tools docker 2>&1 \
+            | tee "$RUNNER_TEMP/dist-logs/image.log"
+          docker run --rm cirka-dist-tools sh -c 'python3 --version && llvm-lipo --version' 2>&1 \
+            | tee -a "$RUNNER_TEMP/dist-logs/image.log"
+      # The pinned llvm-mingw archives (dist/pins.toml), fetched once per pins file.
+      - id: pins
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/dist-cache
+          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+      - name: Build the archives
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          EPOCH: ${{ steps.ver.outputs.epoch }}
+        run: |
+          set -o pipefail
+          # The checkout is read only; the user is the runner's, so the files are its own.
+          docker run --rm --user "$(id -u):$(id -g)" -e TMPDIR=/dist-tmp \
+            -v "$PWD:/work:ro" -v "$RUNNER_TEMP/products:/products:ro" \
+            -v "$RUNNER_TEMP/archives:/out" -v "$RUNNER_TEMP/dist-cache:/cache" -v "$RUNNER_TEMP/dist-tmp:/dist-tmp" \
+            -w /work cirka-dist-tools \
+            scripts/dist-archive.sh --products /products --version "$VERSION" --out /out --cache /cache --epoch "$EPOCH" 2>&1 \
+            | tee "$RUNNER_TEMP/dist-logs/archive.log"
+      - name: Cache the pinned downloads
+        if: steps.pins.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/dist-cache
+          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: dist-archives
+          path: ${{ runner.temp }}/archives
+          retention-days: 7
+          if-no-files-found: error
+      # The scan of release.yml's `scan` job, on the three archives unpacked. The lists
+      # dist/manifest.txt, dist/external.files.sha256 and dist/licences.txt are R7's: while
+      # one is missing the scan uses stand-ins made from the tree (check 1 then passes by
+      # construction, the pinned LLVM files are read as ours, the licence list is what the
+      # tree holds) and its verdict is only printed; with the three it fails the job.
+      - name: Scan the archives
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -uo pipefail
+          sdir="$RUNNER_TEMP/scan"
+          mkdir -p "$sdir/lists"
+          strict=1
+          for f in manifest.txt external.files.sha256 licences.txt; do
+            if [ ! -f "dist/$f" ]; then strict=0; echo "dist/$f is not in the tree: a stand-in is used"; fi
+          done
+          echo "$strict" > "$sdir/strict"
+          rc=0
+          for kind in linux windows macos; do
+            case "$kind" in
+              linux) suffix=linux-x86_64 ;;
+              windows) suffix=windows-x86_64 ;;
+              macos) suffix=macos-universal ;;
+            esac
+            top="cirka-$VERSION-$suffix"
+            mkdir -p "$sdir/$kind"
+            if [ "$kind" = windows ]; then
+              unzip -q "$RUNNER_TEMP/archives/$top.zip" -d "$sdir/$kind" || { echo "::error::cannot unpack $top.zip"; rc=2; continue; }
+            else
+              tar -xf "$RUNNER_TEMP/archives/$top.tar.xz" -C "$sdir/$kind" || { echo "::error::cannot unpack $top.tar.xz"; rc=2; continue; }
+            fi
+            tree="$sdir/$kind/$top"
+            manifest=dist/manifest.txt
+            external=dist/external.files.sha256
+            licences=dist/licences.txt
+            if [ ! -f "$manifest" ]; then
+              manifest="$sdir/lists/manifest-$kind.txt"
+              { echo "[$kind]"; (cd "$tree" && find . -mindepth 1 \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort); } > "$manifest"
+            fi
+            if [ ! -f "$external" ]; then
+              external="$sdir/lists/external-$kind.txt"
+              : > "$external"
+            fi
+            if [ ! -f "$licences" ]; then
+              licences="$sdir/lists/licences-$kind.txt"
+              (cd "$tree" && if [ -d share/licenses ]; then find share/licenses -type f -printf '%P\n'; fi | LC_ALL=C sort) > "$licences"
+              # The scan refuses an empty list: this line is a check 6 failure, on purpose.
+              if [ ! -s "$licences" ]; then echo "no-licence-texts-in-the-tree" > "$licences"; fi
+            fi
+            python3 -I -B scripts/dist-scan.py --tree "$tree" --kind "$kind" \
+              --manifest "$manifest" --external "$external" \
+              --open-sdk dist/open-sdk.files.sha256 --open-sdk-symlinks dist/open-sdk.symlinks \
+              --licences "$licences" 2>&1 | tee "$RUNNER_TEMP/dist-logs/scan-$kind.log"
+            r="${PIPESTATUS[0]}"
+            echo "$kind $r" >> "$sdir/verdicts"
+            if [ "$r" = 2 ]; then rc=2; fi
+            if [ "$r" = 1 ] && [ "$strict" = 1 ] && [ "$rc" = 0 ]; then rc=1; fi
+          done
+          exit "$rc"
+      # Also when an earlier step failed: what was made, and what the scan said.
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### dist (archives${DIST_RUN:+ of the products of run $DIST_RUN})"
+            echo '```'
+            cat "$RUNNER_TEMP/dist-logs/run-check.log" 2>/dev/null || true
+            (cd "$RUNNER_TEMP/archives" 2>/dev/null && for f in *; do [ -f "$f" ] && echo "$(stat -c %s "$f") bytes  $f"; done) || true
+            echo '---'
+            cat "$RUNNER_TEMP/scan/verdicts" 2>/dev/null || echo "the scan did not run"
+            if [ "$(cat "$RUNNER_TEMP/scan/strict" 2>/dev/null)" = 0 ]; then
+              echo "the lists of R7 are missing: the scan ran with stand-ins and its verdict is not a failure of this job"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: dist-logs
+          path: ${{ runner.temp }}/dist-logs
           retention-days: 7
           if-no-files-found: ignore
 

@@ -12889,6 +12889,669 @@ fn ci_cross_linux_is_a_build_of_its_own_and_not_in_all() {
     assert!(planner.contains("`all` leaves it out."));
 }
 
+// ---- ci-dist: the `dist` job of ci.yml (FEAT-0347, R5c) ----
+
+/// The three products that `ci-dist: archives` needs `ci-cross` to hold.
+const THREE_SYSTEMS: &str = "linux,windows-mingw,macos-runtime";
+
+#[test]
+fn ci_dist_archives_with_the_three_systems_gives_the_outputs() {
+    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist: archives\nci-shards: misc");
+    let p = plan(&msg, "ci/lane-x").unwrap();
+    assert_eq!(p["dist"], "archives");
+    assert_eq!(p["dist_run"], "");
+    assert_eq!(p["cross"], THREE_SYSTEMS);
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["linux", "windows-mingw", "macos"]
+    );
+    // The dist job starts after the cross jobs: one job at a time for both.
+    assert_eq!(p["parallel"], "2");
+    // The word is not case sensitive and the line's white space is ignored;
+    // with `ci-shards: none` the run is the cross jobs and the dist job.
+    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist:   Archives  \nci-shards: none");
+    let p = plan(&msg, "ci/run").unwrap();
+    assert_eq!(
+        (p["dist"].as_str(), p["dist_run"].as_str()),
+        ("archives", "")
+    );
+    assert_eq!(p["tests"], "0");
+    // Without the line there is no dist job, and both outputs are empty.
+    for msg in [
+        format!("ci-cross: {THREE_SYSTEMS}\nci-shards: misc"),
+        "ci-dist: none\nci-shards: misc".to_string(),
+        "ci-dist:\nci-shards: misc".to_string(),
+        "ci-shards: misc".to_string(),
+    ] {
+        let p = plan(&msg, "ci/run").unwrap();
+        assert_eq!(
+            (p["dist"].as_str(), p["dist_run"].as_str()),
+            ("", ""),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn ci_dist_archives_without_a_product_names_the_missing_ones() {
+    for (cross, missing) in [
+        ("windows-mingw,macos-runtime", "linux"),
+        ("linux,macos-runtime", "windows-mingw"),
+        ("linux,windows-mingw", "macos-runtime"),
+        // `macos` has no runtime, and `windows` is not the mingw form.
+        ("linux,windows-mingw,macos", "macos-runtime"),
+        ("linux,windows,macos-runtime", "windows-mingw"),
+        ("windows,macos", "linux, windows-mingw, macos-runtime"),
+    ] {
+        let msg = format!("ci-cross: {cross}\nci-dist: archives\nci-shards: misc");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains(&format!("missing: {missing} (or name an earlier run")),
+            "{cross}: {e}"
+        );
+    }
+    let e = plan("ci-dist: archives\nci-shards: misc", "ci/run").unwrap_err();
+    assert!(
+        e.contains("missing: linux, windows-mingw, macos-runtime"),
+        "{e}"
+    );
+    // `all` is windows and macos: neither is a product.
+    let e = plan("ci-cross: all\nci-dist: archives", "ci/run").unwrap_err();
+    assert!(e.contains("ci-dist: archives needs ci-cross"), "{e}");
+}
+
+#[test]
+fn ci_dist_from_a_run_gives_the_run_id_and_asks_nothing_of_ci_cross() {
+    let p = plan("ci-dist: archives from 123\nci-shards: misc", "ci/run").unwrap();
+    assert_eq!(p["dist"], "archives");
+    assert_eq!(p["dist_run"], "123");
+    assert_eq!(p["cross"], "");
+    // 20 digits is the longest; the spacing of the line is free.
+    let p = plan(
+        "ci-dist: archives  from\t12345678901234567890\nci-shards: none",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["dist_run"], "12345678901234567890");
+    assert_eq!(p["tests"], "0");
+    // Beside a cross build of its own it is the same line.
+    let p = plan(
+        "ci-cross: linux\nci-dist: archives from 5\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(
+        (p["cross"].as_str(), p["dist_run"].as_str()),
+        ("linux", "5")
+    );
+}
+
+#[test]
+fn ci_dist_refuses_a_line_that_is_not_archives_or_archives_from_digits() {
+    for bad in [
+        "archives from 12a",
+        "archives from",
+        "archives from 123456789012345678901",
+        "archives from -1",
+        "archives from 1 2",
+        "archives from +1",
+        "archives from 0x1f",
+        "archives from \u{ff11}\u{ff12}\u{ff13}",
+        "archives from 1\u{a0}2",
+        "archives 123",
+        "archives from from 1",
+        "from 123",
+        "archive",
+        "all",
+        "1",
+    ] {
+        let e = plan(&format!("ci-dist: {bad}\nci-shards: misc"), "ci/run").unwrap_err();
+        assert!(e.contains("ci-dist:"), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn ci_dist_is_refused_with_bless_and_the_bench_kinds() {
+    let bench = format!("ci-bench: {BENCH_SHA}");
+    for (other, what) in [
+        ("ci-mode: bless", "ci-mode: bless"),
+        (bench.as_str(), "ci-bench"),
+        ("ci-bootstrap-measure: 1", "ci-bootstrap-measure"),
+        ("ci-dense-bench: 1", "ci-dense-bench"),
+    ] {
+        let msg = format!("ci-dist: archives from 123\n{other}");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains(&format!("ci-dist cannot be combined with {what}")),
+            "{other}: {e}"
+        );
+    }
+    // The same kinds with a `0` or with nothing are no request.
+    let p = plan(
+        "ci-dist: archives from 123\nci-bench: none\nci-dense-bench: 0\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["dist_run"], "123");
+}
+
+/// The dist job takes one of the jobs at a time, as the cross job and the
+/// bench job do; beside `ci-cross` it starts after the cross jobs, so the two
+/// are one job.
+#[test]
+fn ci_dist_counts_toward_the_job_budget() {
+    let p = plan("ci-shards: misc", "ci/lane-x").unwrap();
+    assert_eq!(p["parallel"], "3");
+    let p = plan("ci-dist: archives from 123\nci-shards: misc", "ci/lane-x").unwrap();
+    assert_eq!(p["parallel"], "2");
+    let p = plan("ci-dist: archives from 123\nci-shards: misc", "ci/run").unwrap();
+    assert_eq!(p["parallel"], "5");
+    // Every shard still runs.
+    let p = plan("ci-dist: archives from 123", "ci/lane-x").unwrap();
+    assert_eq!(p["parallel"], "2");
+    assert_eq!(matrix_names(&p["matrix"], "name").len(), 12);
+    // An explicit ci-parallel is the commit's own choice.
+    let p = plan(
+        "ci-dist: archives from 123\nci-parallel: 3\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(p["parallel"], "3");
+    // Beside the cross jobs: the cross job's one job, not two.
+    let msg = format!("ci-cross: {THREE_SYSTEMS}\nci-dist: archives\nci-shards: misc");
+    assert_eq!(plan(&msg, "ci/run").unwrap()["parallel"], "5");
+    // The dist job alone is a reason to run: `ci-shards: none` keeps the
+    // total small, and the run has no test job.
+    let p = plan("ci-dist: archives from 123\nci-shards: none", "ci/run").unwrap();
+    assert_eq!((p["tests"].as_str(), p["early"].as_str()), ("0", "0"));
+    // Nothing to do is still refused.
+    let e = plan("ci-shards: none", "ci/run").unwrap_err();
+    assert!(e.contains("ci-dist"), "{e}");
+}
+
+// ---- the text of ci.yml: the dist job ----
+
+/// The jobs of ci.yml as (name, lines without the comment lines).
+fn ci_jobs(ci: &str) -> Vec<(String, Vec<String>)> {
+    let mut jobs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in ci.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if !in_jobs || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let is_key = line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':');
+        if is_key {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), Vec::new()));
+        } else if let Some(last) = jobs.last_mut() {
+            last.1.push(line.to_string());
+        }
+    }
+    jobs
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The trimmed lines below `header` (an exact line), down to the first line
+/// that is not indented deeper than it.
+fn block_under(lines: &[String], header: &str) -> Vec<String> {
+    let at = lines
+        .iter()
+        .position(|l| l == header)
+        .unwrap_or_else(|| panic!("no line {header:?}"));
+    let base = indent_of(header);
+    lines[at + 1..]
+        .iter()
+        .take_while(|l| l.trim().is_empty() || indent_of(l) > base)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+fn dist_job_lines() -> Vec<String> {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = ci_jobs(&ci);
+    let dist = jobs
+        .iter()
+        .find(|(n, _)| n == "dist")
+        .unwrap_or_else(|| panic!("no job `dist` in ci.yml"));
+    dist.1.clone()
+}
+
+fn position_of(lines: &[String], needle: &str) -> usize {
+    lines
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle:?}"))
+}
+
+/// The permissions of the dist job are exactly `contents: read` and
+/// `actions: read`; no other job, and not the top level, has `actions:`;
+/// nothing writes; the job has no secret.
+#[test]
+fn the_dist_job_reads_actions_and_nothing_else_does() {
+    let ci = read(".github/workflows/ci.yml");
+    let jobs = ci_jobs(&ci);
+    let dist = dist_job_lines();
+    assert_eq!(
+        block_under(&dist, "    permissions:"),
+        ["contents: read", "actions: read"]
+    );
+    for (name, lines) in &jobs {
+        if name != "dist" {
+            assert!(
+                !lines.iter().any(|l| l.trim_start().starts_with("actions:")),
+                "job {name} has `actions:`"
+            );
+        }
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains(": write") || l.contains("write-all")),
+            "job {name} writes"
+        );
+    }
+    let top: Vec<&str> = ci
+        .split("\njobs:\n")
+        .next()
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    assert!(!top.iter().any(|l| l.trim_start().starts_with("actions:")));
+    let at = top.iter().position(|l| *l == "permissions:").unwrap();
+    assert_eq!(top[at + 1], "  contents: read");
+    assert!(top.get(at + 2).is_none_or(|l| !l.starts_with(' ')));
+    // No secret, no registry, no credential left in the checkout.
+    let text = dist.join("\n");
+    assert!(!text.contains("secrets."), "a secret");
+    assert!(!text.contains("docker push") && !text.contains("docker login"));
+    assert!(text.contains("persist-credentials: false"));
+    let checkout = position_of(&dist, "actions/checkout@");
+    assert!(
+        dist[checkout + 1].trim() == "with:"
+            && dist[checkout + 2].trim() == "persist-credentials: false"
+    );
+}
+
+/// What runs the job, and how long it may take.
+#[test]
+fn the_dist_job_runs_after_the_cross_job_or_from_a_run_and_is_bounded() {
+    let dist = dist_job_lines();
+    assert!(dist.iter().any(|l| l == "    needs: [plan, cross]"));
+    assert!(dist.iter().any(|l| l == "    runs-on: ubuntu-24.04"));
+    let timeout: u32 = dist
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("timeout-minutes: "))
+        .expect("a timeout")
+        .parse()
+        .expect("a number of minutes");
+    assert!((1..=90).contains(&timeout), "{timeout}");
+    let cond = dist
+        .iter()
+        .find_map(|l| l.trim().strip_prefix("if: "))
+        .expect("an if");
+    assert!(cond.contains("needs.plan.outputs.dist != ''"), "{cond}");
+    assert!(cond.contains("needs.plan.outputs.dist_run != ''"), "{cond}");
+    assert!(cond.contains("needs.cross.result == 'success'"), "{cond}");
+    assert!(cond.contains("!cancelled()"), "{cond}");
+    // The plan passes both outputs on.
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("      dist: ${{ steps.plan.outputs.dist }}\n"));
+    assert!(ci.contains("      dist_run: ${{ steps.plan.outputs.dist_run }}\n"));
+}
+
+/// D6: the check of the run is before any download, and it tests the
+/// repository, the status and the conclusion; the three artifacts are the
+/// ones of the products; the run id and the token reach the download.
+#[test]
+fn the_dist_job_checks_the_run_before_it_downloads_anything() {
+    let dist = dist_job_lines();
+    let check = position_of(&dist, "- name: Check the earlier run");
+    let first_download = position_of(&dist, "actions/download-artifact@");
+    assert!(check < first_download);
+    let next_step = dist[check + 1..]
+        .iter()
+        .position(|l| l.starts_with("      - "))
+        .map(|i| check + 1 + i)
+        .unwrap();
+    assert!(next_step <= first_download);
+    let step = dist[check..next_step].join("\n");
+    assert!(step.contains("if: ${{ needs.plan.outputs.dist_run != '' }}"));
+    assert!(step.contains("GH_TOKEN: ${{ github.token }}"));
+    assert!(step.contains("gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$DIST_RUN\""));
+    for field in [
+        ".repository.full_name",
+        ".head_repository.full_name",
+        ".status",
+        ".conclusion",
+        ".head_sha",
+        ".head_branch",
+    ] {
+        assert!(step.contains(field), "{field}");
+    }
+    assert!(step.contains("\"$repo\" != \"$GITHUB_REPOSITORY\""));
+    assert!(step.contains("\"$status\" != completed"));
+    assert!(step.contains("\"$conclusion\" != success"));
+    assert!(step.contains("head sha $sha, head branch $branch"));
+    // No step before the check downloads or builds anything.
+    for l in &dist[..check] {
+        assert!(
+            !l.contains("download-artifact") && !l.contains("dist-products"),
+            "{l}"
+        );
+    }
+    // The three artifacts, each with the run id and the token.
+    let text = dist.join("\n");
+    assert_eq!(text.matches("actions/download-artifact@").count(), 3);
+    for name in ["cross-linux", "cross-windows-mingw", "cross-macos"] {
+        let at = position_of(&dist, &format!("name: {name}"));
+        assert_eq!(dist[at - 1].trim(), "with:", "{name}");
+        let tail = dist[at..at + 4].join("\n");
+        assert!(
+            tail.contains("run-id: ${{ needs.plan.outputs.dist_run || github.run_id }}"),
+            "{name}"
+        );
+        assert!(tail.contains("github-token: ${{ github.token }}"), "{name}");
+    }
+}
+
+/// `--allow-commit-mismatch` is only ever given to an earlier run's
+/// products: every line of ci.yml (comments apart) that holds it also tests
+/// `DIST_RUN`, and the call of dist-products.sh has it only through `flags`.
+#[test]
+fn the_commit_mismatch_is_allowed_only_for_the_products_of_an_earlier_run() {
+    let ci = read(".github/workflows/ci.yml");
+    let lines: Vec<&str> = ci
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter(|l| l.contains("--allow-commit-mismatch"))
+        .collect();
+    assert!(!lines.is_empty());
+    for l in &lines {
+        assert!(l.contains("if [ -n \"$DIST_RUN\" ]; then"), "{l}");
+    }
+    let dist = dist_job_lines();
+    let call = dist
+        .iter()
+        .find(|l| l.contains("scripts/dist-products.sh"))
+        .unwrap();
+    assert!(
+        call.contains("--os all --from \"$RUNNER_TEMP/cross\" --out \"$RUNNER_TEMP/products\"")
+    );
+    assert!(call.contains("${flags[@]+\"${flags[@]}\"}"));
+    assert!(!call.contains("--allow-commit-mismatch"));
+    // The log says so.
+    assert!(lines[0].contains("echo \"the products are those of run $DIST_RUN"));
+}
+
+/// Every action of ci.yml is pinned by a 40-digit SHA, and the dist job's are
+/// the ones the other jobs pin (one SHA per action, which
+/// check-release-workflow.py also needs).
+#[test]
+fn the_actions_of_ci_yml_are_pinned_by_sha_and_the_dist_job_uses_the_same_ones() {
+    let ci = read(".github/workflows/ci.yml");
+    let mut pins: HashMap<String, Vec<String>> = HashMap::new();
+    for l in ci.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let Some(rest) = l
+            .trim_start()
+            .trim_start_matches("- ")
+            .strip_prefix("uses: ")
+        else {
+            continue;
+        };
+        let (action, sha) = rest
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .split_once('@')
+            .unwrap_or_else(|| panic!("not pinned: {l}"));
+        assert!(
+            sha.len() == 40
+                && sha
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "not a SHA: {l}"
+        );
+        let v = pins.entry(action.to_string()).or_default();
+        if !v.contains(&sha.to_string()) {
+            v.push(sha.to_string());
+        }
+    }
+    for (action, shas) in &pins {
+        assert_eq!(shas.len(), 1, "{action} is pinned twice: {shas:?}");
+    }
+    let dist = dist_job_lines();
+    for l in &dist {
+        if let Some(rest) = l
+            .trim_start()
+            .trim_start_matches("- ")
+            .strip_prefix("uses: ")
+        {
+            let (action, _) = rest
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .split_once('@')
+                .unwrap();
+            assert!(pins.contains_key(action), "{action}");
+        }
+    }
+    for action in [
+        "actions/checkout",
+        "actions/download-artifact",
+        "actions/cache/restore",
+        "actions/cache/save",
+        "actions/upload-artifact",
+    ] {
+        assert!(
+            dist.iter().any(|l| l.contains(&format!("uses: {action}@"))),
+            "{action}"
+        );
+    }
+}
+
+/// The steps of the job, in its design: the archive step runs in the image of
+/// docker/Dockerfile.dist-tools with the version of crates/cirka and HEAD's
+/// commit time; the scan runs on the three archives; the outputs are the ones
+/// of the design.
+#[test]
+fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
+    let dist = dist_job_lines();
+    let text = dist.join("\n");
+    let at = |needle: &str| position_of(&dist, needle);
+    // The order.
+    let order = [
+        "- name: Check the earlier run",
+        "actions/download-artifact@",
+        "- name: Version and commit time",
+        "- name: Arrange the products",
+        "- name: Build the tools image",
+        "actions/cache/restore@",
+        "- name: Build the archives",
+        "actions/cache/save@",
+        "name: dist-archives",
+        "- name: Scan the archives",
+        "- name: Summary",
+        "name: dist-logs",
+    ];
+    let mut last = 0;
+    for n in order {
+        let i = at(n);
+        assert!(i >= last, "{n}");
+        last = i;
+    }
+    // The version of crates/cirka/Cargo.toml, HEAD's commit time.
+    assert!(text.contains("crates/cirka/Cargo.toml"));
+    assert!(text.contains("git log -1 --format=%ct HEAD"));
+    // The image: built here, from the file, pushed nowhere.
+    assert!(text.contains(
+        "docker build --progress=plain -f docker/Dockerfile.dist-tools -t cirka-dist-tools docker"
+    ));
+    assert!(text.contains("python3 --version && llvm-lipo --version"));
+    // The archive step.
+    assert!(text.contains("scripts/dist-archive.sh --products /products --version \"$VERSION\" --out /out --cache /cache --epoch \"$EPOCH\""));
+    assert!(text.contains("-v \"$PWD:/work:ro\" -v \"$RUNNER_TEMP/products:/products:ro\""));
+    assert!(text.contains("VERSION: ${{ steps.ver.outputs.version }}"));
+    assert!(text.contains("EPOCH: ${{ steps.ver.outputs.epoch }}"));
+    // The cache of the pinned downloads, keyed by the pins file.
+    assert_eq!(
+        text.matches("key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}")
+            .count(),
+        2
+    );
+    // The outputs: archives, logs, 7 days; a summary even when a step failed.
+    let up = dist[at("name: dist-archives")..].join("\n");
+    assert!(up.contains("path: ${{ runner.temp }}/archives"));
+    assert!(up.contains("retention-days: 7"));
+    let logs = dist[at("name: dist-logs") - 2..].join("\n");
+    assert!(logs.contains("if: always()"));
+    assert!(logs.contains("retention-days: 7"));
+    let summary = dist[at("- name: Summary")..at("name: dist-logs") - 2].join("\n");
+    assert!(summary.contains("if: always()"));
+    assert!(summary.contains("GITHUB_STEP_SUMMARY"));
+    // The scan: the three archives, the lists of the repository.
+    let scan = dist[at("- name: Scan the archives")..at("- name: Summary")].join("\n");
+    assert!(scan.contains("python3 -I -B scripts/dist-scan.py --tree \"$tree\" --kind \"$kind\""));
+    assert!(scan.contains(
+        "--open-sdk dist/open-sdk.files.sha256 --open-sdk-symlinks dist/open-sdk.symlinks"
+    ));
+    for archive in ["linux-x86_64", "windows-x86_64", "macos-universal"] {
+        assert!(scan.contains(&format!("={archive}")), "{archive}");
+    }
+    for list in [
+        "dist/manifest.txt",
+        "dist/external.files.sha256",
+        "dist/licences.txt",
+    ] {
+        assert!(scan.contains(list), "{list}");
+    }
+    // A scan that found a failure fails the job when the lists are real.
+    assert!(scan.contains("exit \"$rc\""));
+}
+
+/// check-release-workflow.py reads two things of ci.yml: the SHA that each
+/// `uses: <action>@<sha>` line names (release.yml's actions must be at those
+/// SHAs, and ci.yml must use each of them at one), and nothing of the jobs.
+/// The dist job adds uses lines at the same SHAs, so the real pair still
+/// passes.
+#[test]
+fn the_release_workflow_checker_still_passes_with_the_dist_job() {
+    let r = Command::new("python3")
+        .arg("-I")
+        .arg("-B")
+        .arg(root().join("scripts/check-release-workflow.py"))
+        .arg(root().join(".github/workflows/release.yml"))
+        .arg("--ci")
+        .arg(root().join(".github/workflows/ci.yml"))
+        .output()
+        .unwrap();
+    assert!(
+        r.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&r.stdout),
+        String::from_utf8_lossy(&r.stderr)
+    );
+}
+
+/// The control line is described at the head of the plan and of the
+/// workflow.
+#[test]
+fn the_ci_dist_line_is_described_in_the_plan_and_the_workflow() {
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("    ci-dist: archives        also build the three archives"));
+    assert!(planner.contains("    ci-dist: archives from <run-id>"));
+    assert!(planner.contains("`dist` (\"archives\" or empty) and `dist_run`"));
+    assert!(planner.contains("DIST_PRODUCTS = (\"linux\", \"windows-mingw\", \"macos-runtime\")"));
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("#   ci-dist: archives from <run-id>"));
+    let testing = read("docs/design/10-testing.md");
+    assert!(testing.contains("`ci-dist`"));
+}
+
+// ---- docker/Dockerfile.dist-tools ----
+
+/// The image reference of the first `FROM` of a Dockerfile.
+fn from_reference(text: &str) -> String {
+    let froms: Vec<&str> = text.lines().filter(|l| l.starts_with("FROM ")).collect();
+    assert_eq!(froms.len(), 1, "one FROM: {froms:?}");
+    froms[0].split_whitespace().nth(1).unwrap().to_string()
+}
+
+/// The non-comment lines of a Dockerfile, with the line continuations joined
+/// and the runs of white space made one space.
+fn docker_instructions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for l in text.lines() {
+        if l.trim_start().starts_with('#') && cur.is_empty() {
+            continue;
+        }
+        let t = l.trim();
+        if let Some(head) = t.strip_suffix('\\') {
+            cur.push_str(head);
+            cur.push(' ');
+        } else {
+            cur.push_str(t);
+            if !cur.trim().is_empty() {
+                out.push(cur.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            cur.clear();
+        }
+    }
+    out
+}
+
+#[test]
+fn the_dist_tools_image_has_the_base_and_the_llvm_of_the_main_dockerfile() {
+    let main = read("Dockerfile");
+    let tools = read("docker/Dockerfile.dist-tools");
+    // The same base reference (the main Dockerfile names no digest today; if
+    // it gets one, this file gets the same).
+    assert_eq!(from_reference(&tools), from_reference(&main));
+    assert!(from_reference(&tools).starts_with("ubuntu:24.04"));
+    // LLVM 23 from apt.llvm.org, with the main Dockerfile's key handling and
+    // source line.
+    let m = docker_instructions(&main).join("\n");
+    let t = docker_instructions(&tools).join("\n");
+    assert!(t.contains("ARG LLVM_VERSION=23"));
+    assert!(m.contains("ARG LLVM_VERSION=23"));
+    for piece in [
+        "install -d -m 0755 /etc/apt/keyrings",
+        "curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/apt.llvm.org.asc",
+        "echo \"deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_VERSION} main\" > /etc/apt/sources.list.d/apt.llvm.org.list",
+        "ENV PATH=/usr/lib/llvm-${LLVM_VERSION}/bin:$PATH",
+    ] {
+        assert!(m.contains(piece), "the main Dockerfile lost {piece}");
+        assert!(t.contains(piece), "{piece}");
+    }
+    // Only what the archive step needs: python3, xz-utils, ca-certificates
+    // (and curl for the key, removed again), llvm-23 alone; no compiler.
+    assert!(t.contains("ca-certificates curl python3 xz-utils"));
+    assert!(t.contains("llvm-${LLVM_VERSION} && apt-get purge -y --auto-remove curl"));
+    for not in [
+        "clang",
+        "lld",
+        "libclang",
+        "-dev",
+        "build-essential",
+        "git ",
+        "COPY ",
+        "ADD ",
+        "USER ",
+        "ENTRYPOINT",
+    ] {
+        assert!(!t.contains(not), "{not}");
+    }
+    // The versions are printed.
+    assert!(t.contains("RUN python3 --version && llvm-lipo --version"));
+}
+
 // ---- scripts/dist-products.sh (FEAT-0347, R4) ----
 
 /// The names of the directories that `lib_roots()` of the driver returns (the
