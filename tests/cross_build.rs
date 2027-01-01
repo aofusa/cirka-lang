@@ -14132,7 +14132,16 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
         2
     );
     assert!(!text.contains("dist-pins-v1-"));
-    assert!(text.contains("Bump the version in the key"));
+    // `text` has no comments (`ci_jobs` drops them): the comment is looked for in
+    // the file, above the first key.
+    let ci = read(".github/workflows/ci.yml");
+    let bump = ci
+        .find("Bump the version in the key")
+        .expect("the comment at the key of the pinned files");
+    let key = ci
+        .find("key: dist-pins-v2-")
+        .expect("the key of the pinned files");
+    assert!(bump < key, "the comment comes before the key");
     // The outputs: archives, logs, 7 days; a summary even when a step failed.
     let up = dist[at("name: dist-archives")..].join("\n");
     assert!(up.contains("path: ${{ runner.temp }}/archives"));

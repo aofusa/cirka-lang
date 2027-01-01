@@ -4488,6 +4488,9 @@ fn archives_hold_the_library_roots_and_exactly_the_runtimes_of_section_8_3() {
 fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_windows() {
     let case = ArchiveCase::new("arch-links");
     let out = case.run_ok("out", &[]);
+    // The Linux and macOS archives also hold the Open SDK's links (R5b1), as its
+    // list says.
+    let (_, sdk_links) = sdk_lists(&case);
     for (os, suffix, ext) in ARCHIVES {
         let l = read_archive(&out, suffix, ext);
         if os == "windows" {
@@ -4516,7 +4519,7 @@ fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_wind
             .collect();
             assert_eq!(bin, want, "the 10 files of D1a");
         } else {
-            let want: BTreeMap<String, String> = [
+            let mut want: BTreeMap<String, String> = [
                 ("libexec/llvm/bin/clang", "clang-23"),
                 ("libexec/llvm/bin/ld.lld", "lld"),
                 ("libexec/llvm/bin/ld64.lld", "lld"),
@@ -4524,6 +4527,9 @@ fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_wind
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect();
+            for (rel, target) in &sdk_links {
+                want.insert(format!("{SDK_BASE}/{rel}"), target.clone());
+            }
             assert_eq!(l.links, want, "{os}");
             assert!(l.files.contains_key("libexec/llvm/bin/lld"), "{os}");
             // lld-link is in the releases, and is not ours.
