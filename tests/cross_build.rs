@@ -13779,12 +13779,23 @@ fn dist_products_checks_the_commit_of_from_outputs() {
     for (what, text) in [
         ("a 1-character commit", one_char),
         ("an inner space", inner_space),
+        (
+            "a text that is no hex at all",
+            "Not-A-Hash-Zq9 x".to_string(),
+        ),
     ] {
         std::fs::write(&mac, format!("{text}\n")).unwrap();
         let _ = std::fs::remove_dir_all(&out);
-        let (code, _, stderr) = dist_products(&repo, &base);
+        let (code, stdout, stderr) = dist_products(&repo, &base);
         assert_eq!(code, 1, "{what}: {stderr}");
         assert!(stderr.contains("is not a commit hash"), "{what}: {stderr}");
+        // A refused file is named, and its text is not printed.
+        if text.len() > 1 {
+            assert!(
+                !stdout.contains(&text) && !stderr.contains(&text),
+                "{what}: the refused text was printed: {stdout} {stderr}"
+            );
+        }
         assert!(!out.exists(), "{what} wrote {}", out.display());
         let (code, _, stderr) = dist_products(&repo, &allowed);
         assert_eq!(code, 0, "{what} with the flag: {stderr}");
