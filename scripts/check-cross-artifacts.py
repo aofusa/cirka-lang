@@ -44,6 +44,21 @@ exports (BUG-0349). A slice without LC_SYMTAB or LC_DYSYMTAB fails, so that
 the check cannot pass on nothing. The line of a good file says how many
 imports each slice has.
 
+The code signature of every slice that has LC_CODE_SIGNATURE (FEAT-0347, R5b2),
+in cirka, achc and the dylibs of sdl3/ and moltenvk/, must match the slice
+(Apple's cs_blobs.h layout, big-endian): the SuperBlob (magic 0xfade0cc0) lies
+within the command's dataoff and datasize, inside the slice, with a bounded
+count and every blob inside it; the CodeDirectory (slot 0, magic 0xfade0c02)
+and each alternate one (slots 0x1000..0x1004) has a known hash type (SHA-1,
+SHA-256, SHA-256 cut to 20 bytes, SHA-384) with its hash size, pages of 2^12
+to 2^16 bytes, no scatter vector and no 64-bit code limit, codeLimit equal to
+dataoff, one code slot per page up to codeLimit and its slots inside it; the
+hash of each page (the last one partial) equals its slot, and a special slot
+of a requirements or entitlements blob that the SuperBlob holds equals that
+blob's hash. A strip that rewrote the file after the linker signed it would
+leave pages that differ, and arm64 macOS kills such a program. The ok line
+gives each signed slice's hash kind, page size and page count.
+
 windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
 manifest.tsv whose lines name files that exist, and every .exe under
 DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
@@ -223,6 +238,7 @@ for each problem.
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -367,6 +383,27 @@ CPU_ARM64 = 0x0100000C
 MH_EXECUTE = 2
 LC_CODE_SIGNATURE = 0x1D
 MAX_LOAD_COMMANDS = 4096
+# The embedded code signature that LC_CODE_SIGNATURE points at (Apple's
+# cs_blobs.h; every field is big-endian): a SuperBlob of indexed blobs, among
+# them the CodeDirectory (slot 0) and its alternates (0x1000..0x1004), whose
+# hash slots hold one hash per page of the slice up to `codeLimit` (FEAT-0347,
+# R5b2: a strip after the link must not leave the pages differing from the
+# hashes, or arm64 macOS kills the program).
+CS_MAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CS_MAGIC_CODEDIRECTORY = 0xFADE0C02
+CSSLOT_CODEDIRECTORY = 0
+CSSLOT_ALTERNATES = range(0x1000, 0x1005)
+# The special slots this check compares with their blobs: slot -n holds the
+# hash of the blob of type n.
+CS_SPECIAL_BLOBS = {2: "requirements", 5: "entitlements", 7: "DER entitlements"}
+# hashType -> (name, hashSize, hashlib name); type 3 is SHA-256 cut to 20 bytes.
+CS_HASH_TYPES = {
+    1: ("SHA-1", 20, "sha1"),
+    2: ("SHA-256", 32, "sha256"),
+    3: ("SHA-256 cut to 20 bytes", 20, "sha256"),
+    4: ("SHA-384", 48, "sha384"),
+}
+MAX_SIGNATURE_BLOBS = 64
 # Debug information in a Mach-O slice (FEAT-0347, R5b2): the segment commands
 # (LC_SEGMENT and LC_SEGMENT_64: the size of the command without its sections,
 # the size of a section), the segment that holds DWARF, the prefixes of the
@@ -617,9 +654,11 @@ def check_dll(path):
 
 
 def macho_slice(data, off):
-    """(cputype, filetype, whether it has LC_CODE_SIGNATURE) of the 64-bit
-    Mach-O header at `off`. The load commands are walked within the sizes
-    the header gives, and within the file."""
+    """(cputype, filetype, signature) of the 64-bit Mach-O header at `off`:
+    `signature` is (dataoff, datasize) of its LC_CODE_SIGNATURE, or None
+    when it has none (so it reads as whether the slice is signed). The load
+    commands are walked within the sizes the header gives, and within the
+    file."""
     if u32(data, off) != MACH_MAGIC_64:
         raise Bad(f"slice at {off:#x} is not a 64-bit Mach-O (magic {u32(data, off):#x})")
     ncmds = u32(data, off + 16)
@@ -630,7 +669,7 @@ def macho_slice(data, off):
     end = pos + sizeofcmds
     if end > len(data):
         raise Bad(f"slice at {off:#x}: the load commands end after the file")
-    signed = False
+    signed = None
     for _ in range(ncmds):
         if pos + 8 > end:
             raise Bad(f"slice at {off:#x}: the load commands are cut short")
@@ -639,7 +678,11 @@ def macho_slice(data, off):
         if size < 8 or pos + size > end:
             raise Bad(f"slice at {off:#x}: a load command of size {size} at {pos:#x}")
         if cmd == LC_CODE_SIGNATURE:
-            signed = True
+            if size < 16:
+                raise Bad(f"slice at {off:#x}: an LC_CODE_SIGNATURE of {size} bytes at {pos:#x} (16 hold its data)")
+            if signed is not None:
+                raise Bad(f"slice at {off:#x}: a second LC_CODE_SIGNATURE at {pos:#x}")
+            signed = (u32(data, pos + 8), u32(data, pos + 12))
         pos += size
     return u32(data, off + 4), u32(data, off + 12), signed
 
@@ -678,6 +721,121 @@ def macho_offsets(data):
     """(cputype, offset) of each slice of a fat or thin 64-bit Mach-O file
     ([`macho_entries`] without the lengths)."""
     return [(cpu, off) for cpu, off, _ in macho_entries(data)]
+
+
+def code_directory_note(piece, cd, dataoff, blobs, what):
+    """The measurement of one CodeDirectory `cd` (the blob's bytes) of the
+    signature at `dataoff` of the slice `piece`, whose other blobs are
+    `blobs` (type -> bytes): "SHA-256, 4096-byte pages, 1024 pages match".
+    Each page of the slice up to `codeLimit` (the last one partial) must
+    hash to its slot, and a special slot of a blob present (requirements,
+    entitlements) to that blob. Anything else the check cannot vouch for is
+    a [`Bad`] (`what` names the signature)."""
+    if len(cd) < 44:
+        raise Bad(f"{what} has a CodeDirectory of {len(cd)} bytes")
+    magic, length, version, _flags, hash_off, _ident, nspecial, ncode, limit = struct.unpack_from(">9I", cd, 0)
+    hash_size, hash_type, _platform, page_shift = cd[36:40]
+    if magic != CS_MAGIC_CODEDIRECTORY:
+        raise Bad(f"{what} has a CodeDirectory with magic {magic:#x} (expected {CS_MAGIC_CODEDIRECTORY:#x})")
+    # The fields read below: scatterOffset from version 0x20100, codeLimit64
+    # from 0x20300; the hash slots start after them.
+    head = 64 if version >= 0x20300 else 48 if version >= 0x20100 else 44
+    if length < head:
+        raise Bad(f"{what} has a CodeDirectory of version {version:#x} in {length} bytes")
+    if version >= 0x20100 and u32(cd, 44, ">"):
+        raise Bad(f"{what} has a scatter vector (the pages are not contiguous): not checked")
+    if version >= 0x20300 and struct.unpack_from(">Q", cd, 56)[0]:
+        raise Bad(f"{what} has a 64-bit code limit {struct.unpack_from('>Q', cd, 56)[0]:#x} beside {limit:#x}")
+    if hash_type not in CS_HASH_TYPES:
+        raise Bad(f"{what} has an unknown hash type {hash_type}")
+    kind, size, algo = CS_HASH_TYPES[hash_type]
+    if hash_size != size:
+        raise Bad(f"{what} has {hash_size}-byte hashes of type {kind} ({size} bytes)")
+    if not 12 <= page_shift <= 16:
+        raise Bad(f"{what} has pages of 2^{page_shift} bytes (expected 2^12 to 2^16)")
+    if limit != dataoff:
+        raise Bad(f"{what} covers the slice up to {limit:#x}, but the signature begins at {dataoff:#x}")
+    page = 1 << page_shift
+    pages = -(-limit // page)
+    if ncode != pages:
+        raise Bad(f"{what} has {ncode} code slots for {limit:#x} bytes in {page}-byte pages ({pages})")
+    if hash_off < nspecial * hash_size or hash_off - nspecial * hash_size < head or hash_off + ncode * hash_size > length:
+        raise Bad(
+            f"{what} has hash slots ({nspecial} special, {ncode} code, {hash_size} bytes each, at {hash_off})"
+            f" outside its CodeDirectory of {length} bytes"
+        )
+
+    def digest(data):
+        return hashlib.new(algo, data).digest()[:size]
+
+    view = memoryview(piece)
+    differ = [
+        i
+        for i in range(ncode)
+        if digest(view[i * page : min((i + 1) * page, limit)]) != cd[hash_off + i * size : hash_off + (i + 1) * size]
+    ]
+    if differ:
+        raise Bad(
+            f"{what} does not match its contents: {len(differ)} of {ncode} pages differ,"
+            f" the first at {differ[0] * page:#x} ({kind})"
+        )
+    for slot, name in CS_SPECIAL_BLOBS.items():
+        if slot in blobs and slot <= nspecial:
+            if digest(blobs[slot]) != cd[hash_off - slot * size : hash_off - (slot - 1) * size]:
+                raise Bad(f"{what} has a {name} slot that does not match its {name} blob ({kind})")
+    return f"{kind}, {page}-byte pages, {plural(ncode, 'page')} match" + ("es" if ncode == 1 else "")
+
+
+def code_signature_note(piece, signature, name):
+    """The measurement of the code signature of the slice `piece` (for the
+    cpu named `name`), whose LC_CODE_SIGNATURE gives `signature`, (dataoff,
+    datasize) (see [`macho_slice`]): "arm64 signature: SHA-256, 4096-byte
+    pages, 1024 pages match". The SuperBlob lies within the slice and the
+    command's size, its blobs within it, and the primary CodeDirectory and
+    each alternate one pass [`code_directory_note`]: the pages a strip
+    rewrote after the link would differ from their hashes (FEAT-0347, R5b2).
+    Otherwise a [`Bad`] that names the slice."""
+    dataoff, datasize = signature
+    what = f"the {name} slice's code signature"
+    if dataoff + datasize > len(piece):
+        raise Bad(f"{what} (at {dataoff:#x}, {datasize:#x} bytes) ends after the slice of {len(piece):#x} bytes")
+    if datasize < 12:
+        raise Bad(f"{what} (at {dataoff:#x}) has {datasize} bytes, too few for a SuperBlob")
+    magic, length, count = struct.unpack_from(">III", piece, dataoff)
+    if magic != CS_MAGIC_EMBEDDED_SIGNATURE:
+        raise Bad(f"{what} is not an embedded signature (magic {magic:#x}, expected {CS_MAGIC_EMBEDDED_SIGNATURE:#x})")
+    if not 12 <= length <= datasize:
+        raise Bad(f"{what} has a SuperBlob of {length} bytes in {datasize}")
+    if count > MAX_SIGNATURE_BLOBS or 12 + 8 * count > length:
+        raise Bad(f"{what} has {count} blobs in a SuperBlob of {length} bytes")
+    blob = piece[dataoff : dataoff + length]
+    blobs = {}
+    for i in range(count):
+        kind, off = struct.unpack_from(">II", blob, 12 + 8 * i)
+        if not 12 + 8 * count <= off <= length - 8:
+            raise Bad(f"{what} has a blob of type {kind:#x} at {off}, outside its SuperBlob of {length} bytes")
+        size = u32(blob, off + 4, ">")
+        if size < 8 or off + size > length:
+            raise Bad(f"{what} has a blob of type {kind:#x} of {size} bytes at {off}, past its SuperBlob of {length} bytes")
+        if kind in blobs:
+            raise Bad(f"{what} has two blobs of type {kind:#x}")
+        blobs[kind] = blob[off : off + size]
+    if CSSLOT_CODEDIRECTORY not in blobs:
+        raise Bad(f"{what} has no CodeDirectory")
+    notes = [
+        code_directory_note(piece, blobs[kind], dataoff, blobs, what)
+        for kind in [CSSLOT_CODEDIRECTORY, *CSSLOT_ALTERNATES]
+        if kind in blobs
+    ]
+    return f"{name} signature: " + " + ".join(notes)
+
+
+def signature_notes(pieces):
+    """"; " and the measurement of each signed slice of `pieces` ((cpu,
+    slice bytes, signature) triples; see [`code_signature_note`]), or ""
+    when none is signed."""
+    notes = [code_signature_note(piece, sig, CPU_NAMES.get(cpu, hex(cpu))) for cpu, piece, sig in pieces if sig]
+    return "".join("; " + n for n in notes)
 
 
 def version_number(text):
@@ -1030,7 +1188,8 @@ def check_macho(path, arch, allowed=None, debug=False):
 
 def check_macho_shape(path, arch, allowed=None):
     """The architectures, the file type, the signature, the programs' own
-    usage text, the minimum macOS and the imports of a Mach-O file; the note
+    usage text, the minimum macOS, the imports and the code signature of
+    each signed slice ([`code_signature_note`]) of a Mach-O file; the note
     of the first problem is a [`Bad`]."""
     data = read(path)
     if len(data) < 8:
@@ -1097,6 +1256,8 @@ def check_macho_shape(path, arch, allowed=None):
         if problem:
             raise Bad(problem)
         counts.append((CPU_NAMES.get(cpu, hex(cpu)), count))
+    # Last: every signed slice's signature matches its pages (FEAT-0347, R5b2).
+    signatures = signature_notes([(cpu, piece, signed) for (cpu, _, signed), (_, piece) in zip(kinds, pieces)])
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
     return (
@@ -1105,6 +1266,7 @@ def check_macho_shape(path, arch, allowed=None):
         + sig
         + min_os_notes(data)
         + imports_notes(counts)
+        + signatures
     )
 
 
@@ -1275,10 +1437,12 @@ def check_sdl3_dylib(path):
     """SDL3's binary: a Mach-O dynamic library with an x86_64 and an arm64
     slice, the arm64 one signed, each with the install name
     [`SDL3_INSTALL_NAME`] and a minimum macOS not above [`MACOS_FLOOR`]
-    (the GUI programs load SDL3; BUG-0350)."""
+    (the GUI programs load SDL3; BUG-0350). Every signed slice's signature
+    matches its pages ([`code_signature_note`])."""
     data = read(path)
     cpus = set()
-    for cpu, off in macho_offsets(data):
+    signed_pieces = []
+    for cpu, off, length in macho_entries(data):
         name = CPU_NAMES.get(cpu, hex(cpu))
         inner, ftype, signed = macho_slice(data, off)
         if inner != cpu:
@@ -1297,12 +1461,14 @@ def check_sdl3_dylib(path):
         if problem:
             raise Bad(f"the {name} slice {problem} (the GUI programs that load SDL3 keep the floor of the distribution)")
         cpus.add(cpu)
+        signed_pieces.append((cpu, data[off : off + length], signed))
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
         raise Bad(f"architectures {have}, expected arm64, x86_64")
     return (
         f"Mach-O dynamic library, x86_64 + arm64 (arm64 signed), install name {SDL3_INSTALL_NAME}"
         + min_os_notes(data)
+        + signature_notes(signed_pieces)
     )
 
 
@@ -1344,12 +1510,15 @@ def check_sdl3(sdl3):
 def check_moltenvk_dylib(path):
     """MoltenVK's library: a Mach-O dynamic library with an x86_64 and an
     arm64 slice, each with the install name [`MOLTENVK_INSTALL_NAME`] and a
-    minimum macOS not above [`MOLTENVK_FLOOR`] (BUG-0350)."""
+    minimum macOS not above [`MOLTENVK_FLOOR`] (BUG-0350). A signature is
+    not required, but a slice that has one must match its pages
+    ([`code_signature_note`])."""
     data = read(path)
     cpus = set()
-    for cpu, off in macho_offsets(data):
+    signed_pieces = []
+    for cpu, off, length in macho_entries(data):
         name = CPU_NAMES.get(cpu, hex(cpu))
-        inner, ftype, _ = macho_slice(data, off)
+        inner, ftype, signed = macho_slice(data, off)
         if inner != cpu:
             raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
         if ftype != MH_DYLIB:
@@ -1364,10 +1533,15 @@ def check_moltenvk_dylib(path):
         if problem:
             raise Bad(f"the {name} slice {problem} (programs that use Vulkan through MoltenVK need that macOS)")
         cpus.add(cpu)
+        signed_pieces.append((cpu, data[off : off + length], signed))
     if cpus != {CPU_X86_64, CPU_ARM64}:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
         raise Bad(f"architectures {have}, expected arm64, x86_64")
-    return f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}" + min_os_notes(data)
+    return (
+        f"Mach-O dynamic library, x86_64 + arm64, install name {MOLTENVK_INSTALL_NAME}"
+        + min_os_notes(data)
+        + signature_notes(signed_pieces)
+    )
 
 
 def check_moltenvk(moltenvk):
@@ -2933,15 +3107,81 @@ def self_test():
             out += struct.pack("<16s16s" + ("QQ8I" if wide else "9I"), sect.encode(), name.encode(), *[0] * (10 if wide else 9))
         return out
 
-    def exe(cpu, text, minos=("build", "11.0"), imports=SELF_IMPORTS, dylibs=((LIBSYSTEM, 0xC),), tables="both", stabs=0, segments=()):
+    def adhoc_sign(piece, hashes=(2,), page_shift=12, requirements=False, pad=0):
+        # An ad hoc code signature over the Mach-O slice `piece`, as ld64
+        # writes one (FEAT-0347, R5b2): its LC_CODE_SIGNATURE gets dataoff
+        # (the slice padded to 16, or the old signature's place, which is
+        # dropped) and datasize (the SuperBlob and `pad` bytes), then the
+        # pages are hashed. `hashes`: the hash type of the CodeDirectory
+        # (slot 0) and of each alternate one (0x1000, ...); `requirements`:
+        # an empty requirements blob (type 2) and its special slot.
+        ncmds = struct.unpack_from("<I", piece, 16)[0]
+        pos = 32
+        for _ in range(ncmds):
+            cmd, size = struct.unpack_from("<II", piece, pos)
+            if cmd == LC_CODE_SIGNATURE:
+                break
+            pos += size
+        else:
+            raise AssertionError("no LC_CODE_SIGNATURE to fill")
+        old = struct.unpack_from("<I", piece, pos + 8)[0]
+        body = bytearray(piece[:old] if old else piece + b"\0" * (-len(piece) % 16))
+        limit = len(body)
+        ident = b"cirka\0"
+        req = struct.pack(">III", 0xFADE0C01, 12, 0) if requirements else b""
+        nspecial = 2 if requirements else 0
+        shapes = []
+        for t in hashes:
+            kind, size, algo = CS_HASH_TYPES[t]
+            ncode = -(-limit // (1 << page_shift))
+            shapes.append((t, size, algo, ncode, 88 + len(ident) + (nspecial + ncode) * size))
+        count = len(hashes) + (1 if req else 0)
+        length = 12 + 8 * count + sum(s[4] for s in shapes) + len(req)
+        struct.pack_into("<II", body, pos + 8, limit, length + pad)
+        index = b""
+        blobs = b""
+        at = 12 + 8 * count
+        for i, (t, size, algo, ncode, cd_len) in enumerate(shapes):
+            hash_off = 88 + len(ident) + nspecial * size
+            head = struct.pack(
+                ">9IBBBBIIIIQQQQ", CS_MAGIC_CODEDIRECTORY, cd_len, 0x20400, 0x20002, hash_off, 88, nspecial, ncode, limit,
+                size, t, 0, page_shift, 0, 0, 0, 0, 0, 0, 0, 1,
+            )
+            # The special slots run backwards from hashOffset: slot -2 (the
+            # requirements' hash), then slot -1 (Info.plist, none: zeros).
+            special = hashlib.new(algo, req).digest()[:size] + b"\0" * size if requirements else b""
+            page = 1 << page_shift
+            slots = b"".join(hashlib.new(algo, bytes(body[k * page : min((k + 1) * page, limit)])).digest()[:size] for k in range(ncode))
+            index += struct.pack(">II", CSSLOT_CODEDIRECTORY if i == 0 else 0x1000 + i - 1, at)
+            blobs += head + ident + special + slots
+            at += cd_len
+        if req:
+            index += struct.pack(">II", 2, at)
+            blobs += req
+        return bytes(body) + struct.pack(">III", CS_MAGIC_EMBEDDED_SIGNATURE, length, count) + index + blobs + b"\0" * pad
+
+    def signature_blob(piece, slot=CSSLOT_CODEDIRECTORY):
+        # The offset in `piece` of the blob of type `slot` of its signature.
+        dataoff = piece.index(struct.pack("<II", LC_CODE_SIGNATURE, 16)) + 8
+        dataoff = struct.unpack_from("<I", piece, dataoff)[0]
+        count = struct.unpack_from(">I", piece, dataoff + 8)[0]
+        for i in range(count):
+            kind, off = struct.unpack_from(">II", piece, dataoff + 12 + 8 * i)
+            if kind == slot:
+                return dataoff + off
+        raise AssertionError(f"no blob {slot:#x}")
+
+    def exe(cpu, text, minos=("build", "11.0"), imports=SELF_IMPORTS, dylibs=((LIBSYSTEM, 0xC),), tables="both", stabs=0, segments=(), sign=(2,), **signing):
         # A 64-bit Mach-O executable: the minimum-macOS command (see
         # `min_os_command`), one LC_CODE_SIGNATURE command (16 bytes), the
         # dylib load commands `dylibs` ((name, command) pairs), LC_SYMTAB and
         # LC_DYSYMTAB (`tables`: "both", "symtab" or "none") with `imports`
         # as the undefined symbols, then `text`, the nlist entries and the
-        # strings (the offsets are from the start of the slice).
-        cmds = min_os_command(minos) + struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
-        ncmds = 2 if minos else 1
+        # strings (the offsets are from the start of the slice), then the
+        # signature: `adhoc_sign` with the hash types `sign` (and `signing`);
+        # () leaves the command's data empty, None leaves out the command.
+        cmds = min_os_command(minos) + (b"" if sign is None else struct.pack("<II8x", LC_CODE_SIGNATURE, 16))
+        ncmds = (1 if minos else 0) + (0 if sign is None else 1)
         # `segments`: (name, section names[, command]) tuples; `stabs` debug-map
         # entries (N_FUN) follow the undefined symbols.
         for seg in segments:
@@ -2968,7 +3208,7 @@ def self_test():
             ncmds += 1
         head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, MH_EXECUTE, ncmds, len(cmds), 0, 0)
         body = text + b"\0" * (symoff - text_at - len(text)) + nlists + strings
-        return head + cmds + body
+        return adhoc_sign(head + cmds + body, sign, **signing) if sign else head + cmds + body
 
     def fat(entries, wide, cut=0):
         # `entries`: (cpu, slice) pairs. `cut` bytes are dropped from the end.
@@ -3048,16 +3288,17 @@ def self_test():
     expect("the list is read", len(listed) > 200 and {"_malloc", "dyld_stub_binder"} <= listed, True)
     expect("listed names", set(SELF_IMPORTS) <= listed, True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text))
-    expect("listed imports pass", got, "Mach-O thin executable: arm64, arm64 signed, minos 11.0, 3 imports from libSystem")
+    expect("listed imports pass", got, "Mach-O thin executable: arm64, arm64 signed, minos 11.0, 3 imports from libSystem; arm64 signature: SHA-256, 4096-byte pages, 1 page matches")
     got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, imports=SELF_IMPORTS[:2])), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
-    expect("imports per slice", got.endswith(", imports from libSystem: arm64 3, x86_64 2"), True)
+    expect("imports per slice", ", imports from libSystem: arm64 3, x86_64 2; " in got, True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=()))
     expect("no imports", got.startswith("Bad: the arm64 slice leaves no symbol undefined (LC_DYSYMTAB lists none)"), True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, imports=SELF_IMPORTS + ("_not_in_libsystem_" + "c",)))
     expect("one unlisted import", got.endswith("leaves 1 symbol undefined that tests/macos/compiler-libsystem-symbols.txt does not list: _not_in_libsystem_c"), True)
     # A string table cut at the end of the first slice of a fat file: the
     # bytes after it belong to the next slice and must not be read as its.
-    first = exe(CPU_X86_64, cirka_text)
+    # (Its signature's data is left empty: the signature follows the strings.)
+    first = exe(CPU_X86_64, cirka_text, sign=())
     got = macho_file("cirka", fat([(CPU_X86_64, first[:-4]), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
     expect("a table past its slice", got, "Bad: the x86_64 slice has a string table that ends after the slice")
     names = SELF_IMPORTS + ("_not_in_libsystem_" + "a", "_not_in_libsystem_b")
@@ -3078,14 +3319,15 @@ def self_test():
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, dylibs=(("/opt/libSystem.B.dylib", 0xC),)))
     expect("another dylib in place of libSystem", got.startswith("Bad: the arm64 slice loads /opt/libSystem.B.dylib"), True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, dylibs=((LIBSYSTEM, 0xC), (LIBSYSTEM, 0x80000018))))
-    expect("libSystem twice", got.endswith("3 imports from libSystem"), True)
+    expect("libSystem twice", "3 imports from libSystem; arm64 signature" in got, True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="none"))
     expect("no symbol table", got, "Bad: the arm64 slice has no LC_SYMTAB or LC_DYSYMTAB (its imports cannot be read)")
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="symtab"))
     expect("no dynamic symbol table", got, "Bad: the arm64 slice has no LC_DYSYMTAB (its imports cannot be read)")
     got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text, tables="none"))], False))
     expect("no symbol table in the second slice", got.startswith("Bad: the arm64 slice has no LC_SYMTAB"), True)
-    whole = exe(CPU_ARM64, cirka_text)
+    # The signature's data is left empty: the string table ends the slice.
+    whole = exe(CPU_ARM64, cirka_text, sign=())
     got = macho_file("cirka", whole[:-3])
     expect("a string table past the end", got, "Bad: the arm64 slice has a string table that ends after the slice")
     got = macho_file("cirka", whole[: whole.index(b"_malloc") - 8])
@@ -3140,7 +3382,7 @@ def self_test():
     truncated = bytearray(exe(CPU_ARM64, cirka_text))
     at = truncated.index(struct.pack("<II", LC_SYMTAB, 24))
     struct.pack_into("<I", truncated, at + 12, 1000)
-    got = macho_file("cirka", bytes(truncated), debug=True)
+    got = macho_file("cirka", adhoc_sign(bytes(truncated)), debug=True)
     expect("macos debug: a truncated symbol table fails as malformed", got, "Bad: the arm64 slice has a symbol table that ends after the slice")
     cut = exe(CPU_ARM64, cirka_text, segments=(("__TEXT", ["__text"]),))
     cut = bytearray(cut)
@@ -3171,6 +3413,125 @@ def self_test():
     expect("macos debug: no symbol table fails, with no measurement", got.count("LC_SYMTAB") >= 1 and "[measured" not in got, True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, minos=None, stabs=2), debug=True)
     expect("macos debug: every problem is reported", "no LC_BUILD_VERSION" in got and "has debug information (2 debug-map symbols)" in got, True)
+
+    # The code signature (FEAT-0347, R5b2): every signed slice's pages hash to
+    # the slots of its CodeDirectory and of each alternate one, and a malformed
+    # signature is a failure, never a traceback.
+    def patched(piece, at, fmt, *values):
+        out = bytearray(piece)
+        struct.pack_into(fmt, out, at, *values)
+        return bytes(out)
+
+    def sig_problem(piece, name="arm64"):
+        # What the check of the signature alone says about the thin slice.
+        try:
+            return code_signature_note(piece, macho_slice(piece, 0)[2], name)
+        except Bad as e:
+            return "Bad: " + str(e)
+
+    one_page = "arm64 signature: SHA-256, 4096-byte pages, 1 page matches"
+    thin = exe(CPU_ARM64, cirka_text)
+    got = macho_file("cirka", thin)
+    expect("macos signature: a good thin arm64 executable", got.endswith("3 imports from libSystem; " + one_page), True)
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, page_shift=14, pad=32))
+    expect("macos signature: 16384-byte pages and a padded signature", got.endswith("; arm64 signature: SHA-256, 16384-byte pages, 1 page matches"), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text, sign=None)), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
+    expect("macos signature: a good fat file, x86_64 unsigned", got.endswith("imports from libSystem; " + one_page), True)
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], True))
+    expect("macos signature: both slices signed, both measured", got.endswith("; x86_64 signature: SHA-256, 4096-byte pages, 1 page matches; " + one_page), True)
+    expect("macos signature: the measurement on the ok line", macho_file("cirka", thin), "Mach-O thin executable: arm64, arm64 signed, minos 11.0, 3 imports from libSystem; " + one_page)
+    # Several pages: the last one partial.
+    big_text = cirka_text + bytes(range(256)) * 40
+    big = exe(CPU_ARM64, big_text)
+    dataoff = struct.unpack_from("<I", big, big.index(struct.pack("<II", LC_CODE_SIGNATURE, 16)) + 8)[0]
+    expect("macos signature: the fake ends in a partial page", (dataoff % 4096 != 0, dataoff // 4096), (True, 2))
+    expect("macos signature: three pages match", macho_file("cirka", big).endswith("arm64 signature: SHA-256, 4096-byte pages, 3 pages match"), True)
+    got = macho_file("cirka", patched(big, 0x1800, "B", big[0x1800] ^ 1))
+    expect(
+        "macos signature: a byte changed in a middle page",
+        got,
+        "Bad: the arm64 slice's code signature does not match its contents: 1 of 3 pages differ, the first at 0x1000 (SHA-256)",
+    )
+    got = macho_file("cirka", patched(big, dataoff - 1, "B", big[dataoff - 1] ^ 0x80))
+    expect("macos signature: a byte changed in the last partial page", got.endswith("1 of 3 pages differ, the first at 0x2000 (SHA-256)"), True)
+    got = macho_file("cirka", patched(patched(big, 0x1800, "B", big[0x1800] ^ 1), dataoff - 1, "B", big[dataoff - 1] ^ 0x80))
+    expect("macos signature: two pages changed", got.endswith("2 of 3 pages differ, the first at 0x1000 (SHA-256)"), True)
+    # A SHA-1 CodeDirectory with a SHA-256 alternate, and the alternate tampered.
+    dual = exe(CPU_ARM64, big_text, sign=(1, 2))
+    got = macho_file("cirka", dual)
+    expect(
+        "macos signature: a SHA-1 directory with a SHA-256 alternate",
+        got.endswith("; arm64 signature: SHA-1, 4096-byte pages, 3 pages match + SHA-256, 4096-byte pages, 3 pages match"),
+        True,
+    )
+    alt = signature_blob(dual, 0x1000)
+    alt_slots = alt + struct.unpack_from(">I", dual, alt + 16)[0]
+    got = macho_file("cirka", patched(dual, alt_slots + 32, "B", dual[alt_slots + 32] ^ 1))
+    expect("macos signature: the SHA-256 alternate tampered", got.endswith("1 of 3 pages differ, the first at 0x1000 (SHA-256)"), True)
+    primary = signature_blob(dual)
+    primary_slots = primary + struct.unpack_from(">I", dual, primary + 16)[0]
+    got = macho_file("cirka", patched(dual, primary_slots, "B", dual[primary_slots] ^ 1))
+    expect("macos signature: the SHA-1 directory tampered", got.endswith("1 of 3 pages differ, the first at 0x0 (SHA-1)"), True)
+    got = macho_file("cirka", exe(CPU_ARM64, big_text, sign=(3, 4)))
+    expect("macos signature: SHA-256 cut to 20 bytes and SHA-384", got.endswith("SHA-256 cut to 20 bytes, 4096-byte pages, 3 pages match + SHA-384, 4096-byte pages, 3 pages match"), True)
+    # The CodeDirectory's fields.
+    cd = signature_blob(thin)
+    got = sig_problem(patched(thin, cd + 32, ">I", 0x100))
+    expect("macos signature: codeLimit is not dataoff", got.startswith("Bad: the arm64 slice's code signature covers the slice up to 0x100, but the signature begins at"), True)
+    got = sig_problem(patched(thin, cd + 28, ">I", 2))
+    expect("macos signature: a wrong nCodeSlots", got.startswith("Bad: the arm64 slice's code signature has 2 code slots for"), True)
+    got = sig_problem(patched(thin, cd + 37, "B", 9))
+    expect("macos signature: an unknown hashType", got, "Bad: the arm64 slice's code signature has an unknown hash type 9")
+    got = sig_problem(patched(thin, cd + 36, "B", 20))
+    expect("macos signature: a hashSize that does not fit", got, "Bad: the arm64 slice's code signature has 20-byte hashes of type SHA-256 (32 bytes)")
+    got = sig_problem(patched(thin, cd + 39, "B", 11))
+    expect("macos signature: pages of 2^11 bytes", "has pages of 2^11 bytes" in got, True)
+    got = sig_problem(patched(thin, cd + 56, ">Q", 1 << 33))
+    expect("macos signature: a codeLimit64", "has a 64-bit code limit 0x200000000" in got, True)
+    got = sig_problem(patched(thin, cd + 44, ">I", 88))
+    expect("macos signature: a scatter vector", "has a scatter vector" in got, True)
+    got = sig_problem(patched(thin, cd + 16, ">I", 0x7FFF_0000))
+    expect("macos signature: hash slots outside the directory", "has hash slots (0 special, 1 code, 32 bytes each, at 2147418112) outside its CodeDirectory" in got, True)
+    got = sig_problem(patched(thin, cd + 24, ">I", 90))
+    expect("macos signature: special slots over the header", "has hash slots (90 special" in got, True)
+    got = sig_problem(patched(thin, cd, ">I", 0xFADE0C01))
+    expect("macos signature: a CodeDirectory with another magic", "has a CodeDirectory with magic 0xfade0c01" in got, True)
+    # The SuperBlob.
+    sb = signature_blob(thin) - 20
+    got = sig_problem(patched(thin, sb, ">I", 0xFADE0CC1))
+    expect("macos signature: a bad SuperBlob magic", got, "Bad: the arm64 slice's code signature is not an embedded signature (magic 0xfade0cc1, expected 0xfade0cc0)")
+    got = sig_problem(patched(thin, sb + 8, ">I", 0xFFFF_FFFF))
+    expect("macos signature: a huge count", "has 4294967295 blobs in a SuperBlob of" in got, True)
+    got = sig_problem(patched(thin, sb + 16, ">I", 0x7000))
+    expect("macos signature: an index entry outside", "has a blob of type 0x0 at 28672, outside its SuperBlob of" in got, True)
+    got = sig_problem(patched(thin, sb + 4, ">I", 0x7000))
+    expect("macos signature: a SuperBlob longer than datasize", "has a SuperBlob of 28672 bytes in" in got, True)
+    got = sig_problem(patched(thin, cd + 4, ">I", 0x1000))
+    expect("macos signature: a CodeDirectory longer than the SuperBlob", "has a blob of type 0x0 of 4096 bytes at 20, past its SuperBlob of" in got, True)
+    got = sig_problem(patched(thin, sb + 12, ">I", 0x10000))
+    expect("macos signature: no CodeDirectory", got, "Bad: the arm64 slice's code signature has no CodeDirectory")
+    got = sig_problem(patched(dual, signature_blob(dual) - 28 + 20, ">I", 0))
+    expect("macos signature: two blobs of one type", "has two blobs of type 0x0" in got, True)
+    # The requirements' special slot.
+    req = exe(CPU_ARM64, cirka_text, requirements=True)
+    expect("macos signature: a requirements blob that matches its slot", macho_file("cirka", req).endswith(one_page), True)
+    got = sig_problem(patched(req, signature_blob(req, 2) + 8, ">I", 1))
+    expect("macos signature: a requirements slot that does not match", got, "Bad: the arm64 slice's code signature has a requirements slot that does not match its requirements blob (SHA-256)")
+    # The command's data.
+    at = thin.index(struct.pack("<II", LC_CODE_SIGNATURE, 16))
+    got = macho_file("cirka", thin[:-4])
+    expect("macos signature: a signature that ends after the slice", got, f"Bad: the arm64 slice's code signature (at 0x150, 0x92 bytes) ends after the slice of {len(thin) - 4:#x} bytes")
+    got = macho_file("cirka", fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)[:-1]), (CPU_ARM64, thin)], False))
+    expect("macos signature: a signature past the end of the first slice", "the x86_64 slice's code signature" in got and "ends after the slice" in got, True)
+    got = sig_problem(patched(thin, at + 12, "<I", 8))
+    expect("macos signature: a datasize below a SuperBlob", got, "Bad: the arm64 slice's code signature (at 0x150) has 8 bytes, too few for a SuperBlob")
+    got = macho_file("cirka", exe(CPU_ARM64, cirka_text, sign=()))
+    expect("macos signature: an empty signature", got.startswith("Bad: the arm64 slice's code signature (at 0x0) has 0 bytes"), True)
+    got = macho_file("cirka", patched(thin, at + 4, "<I", 8))
+    expect("macos signature: an LC_CODE_SIGNATURE of 8 bytes", "an LC_CODE_SIGNATURE of 8 bytes" in got, True)
+    # Reported once, with the debug check.
+    got = macho_file("cirka", patched(big, 0x1800, "B", big[0x1800] ^ 1), debug=True)
+    expect("macos signature: reported once in the debug check", got.count("does not match its contents") == 1 and "[measured: arm64: no debug info]" in got, True)
 
     arm = macho_object(CPU_ARM64)
     for label, minos, want in (
@@ -3215,7 +3576,8 @@ def self_test():
     def dylib(cpu, ident, signed=True, ftype=MH_DYLIB, minos=("build", "11.0")):
         # A 64-bit Mach-O dynamic library: LC_ID_DYLIB (24 bytes and the
         # name, padded to 8), the minimum macOS `minos` (see
-        # `min_os_command`) and, when `signed`, LC_CODE_SIGNATURE.
+        # `min_os_command`) and, when `signed`, LC_CODE_SIGNATURE with an ad
+        # hoc signature (`adhoc_sign`).
         name = ident.encode() + b"\0"
         name += b"\0" * (-len(name) % 8)
         cmds = struct.pack("<IIIIII", LC_ID_DYLIB, 24 + len(name), 24, 0, 0, 0) + name
@@ -3225,7 +3587,7 @@ def self_test():
             cmds += struct.pack("<II8x", LC_CODE_SIGNATURE, 16)
             ncmds += 1
         head = struct.pack("<IiiIIIII", MACH_MAGIC_64, cpu, 0, ftype, ncmds, len(cmds), 0, 0)
-        return head + cmds
+        return adhoc_sign(head + cmds) if signed else head + cmds
 
     def dylib_file(data):
         with tempfile.TemporaryDirectory() as d:
@@ -3250,13 +3612,22 @@ def self_test():
     expect("one slice only", "architectures arm64, expected arm64, x86_64" in got, True)
     sdl_pair = lambda arm, x86: fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False, MH_DYLIB, x86)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, MH_DYLIB, arm))], False)
     got = dylib_file(sdl_pair(("build", "11.0"), ("min", "10.13")))
-    expect("SDL3 minos 11.0 and 10.13", got.endswith(", minos arm64 11.0, x86_64 10.13"), True)
+    expect("SDL3 minos 11.0 and 10.13", got.endswith(", minos arm64 11.0, x86_64 10.13; arm64 signature: SHA-256, 4096-byte pages, 1 page matches"), True)
     got = dylib_file(sdl_pair(("build", "11.0"), ("build", "12.0")))
     expect("SDL3 minos 12.0 (above 11.0)", got.startswith("Bad: the x86_64 slice asks for macOS 12.0, above the floor 11.0"), True)
     got = dylib_file(sdl_pair(None, ("build", "11.0")))
     expect("SDL3 no minos", got.startswith("Bad: the arm64 slice has no LC_BUILD_VERSION"), True)
     got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME)), (CPU_ARM64, dylib(CPU_ARM64, SDL3_INSTALL_NAME, True, 2))], False))
     expect("not a dynamic library", "expected 6 (dynamic library)" in got, True)
+    # A signed dylib's signature matches its pages (FEAT-0347, R5b2); the
+    # header's reserved word changed after signing does not.
+    tampered = patched(good, 28, "<I", 1)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False)), (CPU_ARM64, good)], False))
+    expect("macos signature: a signed SDL3 library, measured", got.endswith("; arm64 signature: SHA-256, 4096-byte pages, 1 page matches"), True)
+    got = dylib_file(fat([(CPU_X86_64, dylib(CPU_X86_64, SDL3_INSTALL_NAME, False)), (CPU_ARM64, tampered)], False))
+    expect("macos signature: a tampered SDL3 library", got, "Bad: the arm64 slice's code signature does not match its contents: 1 of 1 pages differ, the first at 0x0 (SHA-256)")
+    got = dylib_file(fat([(CPU_X86_64, patched(dylib(CPU_X86_64, SDL3_INSTALL_NAME), 28, "<I", 1)), (CPU_ARM64, good)], False))
+    expect("macos signature: a tampered x86_64 slice of SDL3", got.startswith("Bad: the x86_64 slice's code signature does not match"), True)
 
     def moltenvk_dir(files, links=()):
         # A directory holding `files` ({name: bytes}) and symbolic `links`
@@ -3279,6 +3650,12 @@ def self_test():
     mvk_pair = lambda arm, x86: fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False, MH_DYLIB, x86)), (CPU_ARM64, dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME, True, MH_DYLIB, arm))], False)
     got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "12.0"), ("build", "12.0")), "LICENSE": license_text})
     expect("MoltenVK minos 12.0", "FAIL" not in got and "install name @rpath/libMoltenVK.dylib, minos 12.0" in got, True)
+    expect("macos signature: a signed MoltenVK, measured", "minos 12.0; arm64 signature: SHA-256, 4096-byte pages, 1 page matches" in got, True)
+    mvk_arm = patched(dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME, True, MH_DYLIB, ("build", "12.0")), 28, "<I", 1)
+    got = moltenvk_dir({"libMoltenVK.dylib": fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False, MH_DYLIB, ("build", "12.0"))), (CPU_ARM64, mvk_arm)], False), "LICENSE": license_text})
+    expect("macos signature: a tampered MoltenVK", "FAIL libMoltenVK.dylib: the arm64 slice's code signature does not match its contents: 1 of 1 pages differ" in got, True)
+    got = moltenvk_dir({"libMoltenVK.dylib": fat([(CPU_X86_64, dylib(CPU_X86_64, MOLTENVK_INSTALL_NAME, False, MH_DYLIB, ("build", "12.0"))), (CPU_ARM64, dylib(CPU_ARM64, MOLTENVK_INSTALL_NAME, False, MH_DYLIB, ("build", "12.0")))], False), "LICENSE": license_text})
+    expect("macos signature: an unsigned MoltenVK passes", "FAIL" not in got and "signature" not in got, True)
     got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "13.0"), ("build", "12.0")), "LICENSE": license_text})
     expect("MoltenVK minos 13.0 (above 12.0)", "FAIL libMoltenVK.dylib: the arm64 slice asks for macOS 13.0, above the floor 12.0" in got, True)
     got = moltenvk_dir({"libMoltenVK.dylib": mvk_pair(("build", "12.0"), ("build", "12.0.1")), "LICENSE": license_text})
