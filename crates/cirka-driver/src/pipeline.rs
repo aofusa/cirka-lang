@@ -641,8 +641,14 @@ pub fn too_deep_warning(deep: &cirka_core::opt::Deepest) -> Diagnostic {
 
 /// Links the LLVM IR of `out` into `exe`, or into the library of
 /// `opts.emit` (ADR-236), for the target of `opts` (which must link here:
-/// [`check_linkable`]).
-pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
+/// [`check_linkable`]). `Ok` holds the warnings of the Windows link (what its
+/// tools said while they succeeded, BUG-0352): empty for the other targets.
+pub fn link(
+    cfg: &Config,
+    out: &Output,
+    opts: &Options,
+    exe: &Path,
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
     let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
     check_emit(cfg, target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
     // `--emit=obj` for another target: round 1's path (the program's IR
@@ -658,6 +664,7 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
                 opts.opt_level.min(3),
                 target,
             )
+            .map(|()| Vec::new())
         })
         .map_err(|e| vec![Diagnostic::error(e)]);
     }
@@ -704,11 +711,20 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
                 &nopts,
                 &exports,
             )
+            .map(|()| Vec::new())
         } else {
             link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
         }
     })
+    .map(link_warnings)
     .map_err(|e| vec![Diagnostic::error(e)])
+}
+
+/// What the Windows link said ([`crate::native::linker_said`]) as warning
+/// diagnostics: no code, no source span, and no effect on the exit code
+/// (BUG-0352). Both error formats report them like any warning.
+pub fn link_warnings(said: Vec<String>) -> Vec<Diagnostic> {
+    said.into_iter().map(Diagnostic::warning).collect()
 }
 
 /// What the link of a C host needs besides the library (ADR-236,
@@ -745,6 +761,38 @@ pub fn host_link_note(cfg: &Config, out: &Output, opts: &Options, lib: &Path) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The warnings of the Windows link have no span and no code, and are
+    /// reported as any warning in both error formats (BUG-0352).
+    #[test]
+    fn the_windows_link_warnings_are_reported_in_both_formats() {
+        use cirka_diagnostics::json::{Emitter, ErrorFormat};
+        let said = crate::native::linker_said(
+            "mingw form, run 3 of 3, linking",
+            "ld.lld: warning: too narrow\n",
+        );
+        let ds = link_warnings(said);
+        assert_eq!(ds.len(), 1);
+        assert!(!ds[0].is_error());
+        assert!(ds[0].primary_span().is_none());
+        assert!(ds[0].code.is_none());
+        let sm = cirka_diagnostics::SourceMap::new();
+        let mut human = Emitter::buffered(ErrorFormat::Human, cirka_diagnostics::Style::Plain);
+        human.emit_all(&ds, &sm);
+        assert_eq!(
+            human.take_output(),
+            "warning: the Windows link (mingw form, run 3 of 3, linking) said: \
+             ld.lld: warning: too narrow\n"
+        );
+        let mut json = Emitter::buffered(ErrorFormat::Json, cirka_diagnostics::Style::Plain);
+        json.emit_all(&ds, &sm);
+        assert_eq!(
+            json.take_output(),
+            "{\"type\":\"diagnostic\",\"code\":null,\"severity\":\"warning\",\"message\":\
+             \"the Windows link (mingw form, run 3 of 3, linking) said: ld.lld: warning: too narrow\",\
+             \"labels\":[],\"notes\":[],\"help\":[],\"suggestions\":[]}\n"
+        );
+    }
 
     /// `Options::timings` keeps the stage times without `--time-passes`,
     /// in the order the stages ran, and clones of it share the record.
@@ -902,7 +950,7 @@ mod tests {
             runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
             ..Config::default()
         };
-        let messages = |r: Result<(), Vec<Diagnostic>>| {
+        let messages = |r: Result<Vec<Diagnostic>, Vec<Diagnostic>>| {
             r.unwrap_err()
                 .into_iter()
                 .map(|d| d.message)

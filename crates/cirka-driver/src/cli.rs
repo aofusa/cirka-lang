@@ -478,9 +478,13 @@ pub(crate) fn compile_and_run(
         (None, Command::Build) => pipeline::default_output(&args.opts, &stem),
         (None, _) => args.opts.build_dir.join(&stem),
     };
-    if let Err(ds) = pipeline::link(&cfg, &out, &args.opts, &exe) {
-        em.emit_all(&ds, &sm);
-        return ExitCode::from(1);
+    match pipeline::link(&cfg, &out, &args.opts, &exe) {
+        // What the Windows link said while it succeeded (BUG-0352).
+        Ok(warnings) => em.emit_all(&warnings, &sm),
+        Err(ds) => {
+            em.emit_all(&ds, &sm);
+            return ExitCode::from(1);
+        }
     }
     if let Some(note) = pipeline::host_link_note(&cfg, &out, &args.opts, &exe) {
         em.emit(
