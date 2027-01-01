@@ -2554,27 +2554,23 @@ mod tests {
         );
     }
 
-    /// A fake Apple clang (a script that prints Apple's version line and
-    /// counts its runs): macOS targets get `-fno-split-cold-code`, and the
-    /// compiler is asked once in the process; Linux's never asks it.
+    /// A fake Apple clang (a [`stand_in_clang`] that prints Apple's version
+    /// line and counts its runs): macOS targets get `-fno-split-cold-code`,
+    /// and the compiler is asked once in the process; Linux's never asks it.
     #[cfg(unix)]
     #[test]
     fn apple_clang_is_asked_once() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("cirka-apple-clang-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let count = dir.join("count");
-        let _ = std::fs::remove_file(&count);
-        let clang = dir.join("clang");
-        std::fs::write(
-            &clang,
-            format!(
-                "#!/bin/sh\necho run >> '{}'\necho 'Apple clang version 17.0.0 (clang-1700.0.13.3)'\n",
-                count.display()
+        // Apple's build number is split so that no line holds four dotted
+        // numbers (the scans read those as addresses).
+        let (dir, clang) = stand_in_clang(
+            "apple-clang",
+            concat!(
+                "echo run >> \"$0.count\"\n",
+                "echo 'Apple clang version 17.0.0 (clang-1700.0.13",
+                ".3)'\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
+        let count = dir.join("clang.count");
         let clang = clang.to_str().unwrap();
         assert_eq!(
             clang_target_args(clang, "x86_64-unknown-linux-gnu"),
@@ -2601,7 +2597,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// A stand-in clang: a shell script `body` in a fresh temporary
-    /// directory (which the caller removes), and its path.
+    /// directory (which the caller removes), and its path. The line after
+    /// `#!/bin/sh` answers [`STAND_IN_PROBE`] with exit 0, before the body;
+    /// it is a `case`, so any other first argument goes on to the body with
+    /// status 0. The script is returned only once it starts
+    /// ([`wait_until_startable`], BUG-0354).
     #[cfg(unix)]
     fn stand_in_clang(name: &str, body: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -2609,9 +2609,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clang = dir.join("clang");
-        std::fs::write(&clang, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::write(
+            &clang,
+            format!("#!/bin/sh\ncase \"$1\" in {STAND_IN_PROBE}) exit 0 ;; esac\n{body}"),
+        )
+        .unwrap();
         std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wait_until_startable(&clang);
         (dir, clang)
+    }
+
+    /// The argument that a stand-in clang answers with exit 0, before its
+    /// body.
+    #[cfg(unix)]
+    const STAND_IN_PROBE: &str = "--stand-in-probe";
+
+    /// Starts the stand-in `clang` with [`STAND_IN_PROBE`] until the start no
+    /// longer fails with ETXTBSY (errno 26; BUG-0354). `std::fs::write` holds
+    /// the file open for writing for a moment, and a child that another
+    /// test's thread forks in that moment keeps a copy of the descriptor
+    /// until it execs; while any copy is open, the kernel refuses to start
+    /// the file. Only ETXTBSY is retried, for at most 5 seconds, and the body
+    /// (which may count its runs) never runs here. Once a start succeeds, no
+    /// copy is left and none can come back, so the test's own runs start.
+    #[cfg(unix)]
+    fn wait_until_startable(clang: &Path) {
+        for _ in 0..250 {
+            match std::process::Command::new(clang)
+                .arg(STAND_IN_PROBE)
+                .output()
+            {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => return,
+            }
+        }
+        panic!("{}: still busy (ETXTBSY) after 5 seconds", clang.display());
+    }
+
+    /// BUG-0354: on Linux a stand-in clang that is still open for writing
+    /// does not start (ETXTBSY); the probe waits until the writer is gone
+    /// (it does not return before the 200 ms after which the writer is
+    /// dropped, and the test's own run comes before the closing thread is
+    /// joined), and the body runs only in the test's own run. (A kernel that
+    /// starts files open for writing has no such race; then the probe just
+    /// returns.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stand_in_clang_is_started_only_when_no_writer_is_left() {
+        let (dir, clang) = stand_in_clang("probe-busy", "echo run >> \"$0.count\"\n");
+        let count = dir.join("clang.count");
+        assert!(!count.exists(), "the probe ran the body");
+        let writer = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&clang)
+            .unwrap();
+        let busy = std::process::Command::new(&clang)
+            .arg(STAND_IN_PROBE)
+            .output();
+        let t0 = std::time::Instant::now();
+        let closer = if matches!(&busy, Err(e) if e.raw_os_error() == Some(26)) {
+            Some(std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(writer);
+            }))
+        } else {
+            drop(writer);
+            None
+        };
+        wait_until_startable(&clang);
+        if closer.is_some() {
+            assert!(
+                t0.elapsed() >= std::time::Duration::from_millis(200),
+                "the probe returned while the writer was still open"
+            );
+        }
+        assert!(!count.exists(), "the probe ran the body");
+        let out = std::process::Command::new(&clang).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "run\n");
+        if let Some(closer) = closer {
+            closer.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The major version is read from the version line of clang, also of
