@@ -3946,6 +3946,12 @@ const WINDOWS_PIN_FILE: &str = "llvm-mingw-20261215-ucrt-x86_64.zip";
 const MACOS_PIN_FILE: &str = "llvm-mingw-20261215-ucrt-macos-universal.tar.xz";
 const SYSROOT_LIB: &str = "lib/cirka/sysroot/x86_64-w64-mingw32/lib";
 const LLVM_BUILTINS: &str = "libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a";
+/// Where the Open SDK goes in the Linux and macOS archives (23 §8.2).
+const SDK_BASE: &str = "lib/cirka/sysroot/macos/MacOSX11.3.sdk";
+const SDK_PIN_FILE: &str = "MacOSX11.3-open-sdk-c5f472a.tar.xz";
+const Z3_LINUX_ZIP: &str = "z3-4.8.16-x64-glibc-2.31.zip";
+const Z3_X86_ZIP: &str = "z3-4.8.16-x64-osx-10.16.zip";
+const Z3_ARM_ZIP: &str = "z3-4.8.16-arm64-osx-10.16.zip";
 
 /// The 13 files of the sysroot's `lib/` (23 §4.5), typed here on purpose: the
 /// layout script checks its own list, and the test compares the archives.
@@ -4084,9 +4090,9 @@ impl ArchiveCase {
         self.dir.join("cache").join(file)
     }
 
-    /// Runs the script with the case's inputs; `extra` comes last, so that
-    /// it overrides an option (the script takes the last one).
-    fn command(&self, out: &str, offline: bool, epoch: bool, extra: &[&str]) -> Out {
+    /// The script with the case's inputs, and the case's fake lipo when
+    /// `lipo` is true.
+    fn base(&self, out: &str, lipo: bool) -> Command {
         let mut cmd = Command::new("bash");
         cmd.arg(root().join("scripts/dist-archive.sh"))
             .arg("--products")
@@ -4098,7 +4104,21 @@ impl ArchiveCase {
             .arg("--pins")
             .arg(self.dir.join("pins.toml"))
             .arg("--cache")
-            .arg(self.dir.join("cache"));
+            .arg(self.dir.join("cache"))
+            .arg("--open-sdk-files")
+            .arg(self.dir.join("open-sdk.files.sha256"))
+            .arg("--open-sdk-symlinks")
+            .arg(self.dir.join("open-sdk.symlinks"));
+        if lipo {
+            cmd.arg("--lipo").arg(self.dir.join("lipo"));
+        }
+        cmd
+    }
+
+    /// Runs the script with the case's inputs; `extra` comes last, so that
+    /// it overrides an option (the script takes the last one).
+    fn command(&self, out: &str, offline: bool, epoch: bool, extra: &[&str]) -> Out {
+        let mut cmd = self.base(out, true);
         if offline {
             cmd.arg("--offline");
         }
@@ -4167,8 +4187,12 @@ fn read_archive(out: &Path, suffix: &str, ext: &str) -> Listing {
         dirs: BTreeSet::new(),
     };
     for line in r.stdout.lines() {
-        let w: Vec<&str> = line.split(' ').collect();
-        assert_eq!(w.len(), 7, "{line}");
+        // TYPE MODE UID GID MTIME NAME LAST: a name may hold a space (the
+        // licence texts of the Open SDK), the last field does not.
+        let head: Vec<&str> = line.splitn(6, ' ').collect();
+        assert_eq!(head.len(), 6, "{line}");
+        let (name, last) = head[5].rsplit_once(' ').unwrap();
+        let w = [head[0], head[1], head[2], head[3], head[4], name, last];
         let mode = u32::from_str_radix(w[1], 8).unwrap();
         let (uid, gid, mtime): (u32, u32, u64) = (
             w[2].parse().unwrap(),
@@ -4267,6 +4291,19 @@ fn expected_tree(case: &ArchiveCase, os: &str) -> Expect {
     for (p, t) in part.links.iter().chain(part.made_links.iter()) {
         links.insert(format!("libexec/llvm/{p}"), t.clone());
     }
+    // z3 and the Open SDK (R5b1): not in the Windows archive when the
+    // product has no z3.exe (the helper's products have none).
+    if os != "windows" {
+        files.insert("libexec/z3".to_string(), (0o755, None));
+        files.insert("share/licenses/z3/LICENSE.txt".to_string(), (0o644, None));
+        let (sdk_files, sdk_links) = sdk_lists(case);
+        for rel in sdk_files.keys() {
+            files.insert(format!("{SDK_BASE}/{rel}"), (0o644, None));
+        }
+        for (rel, target) in sdk_links {
+            links.insert(format!("{SDK_BASE}/{rel}"), target);
+        }
+    }
     if os != "macos" {
         for f in SYSROOT_FILES {
             files.insert(format!("{SYSROOT_LIB}/{f}"), (0o644, None));
@@ -4285,6 +4322,28 @@ fn expected_tree(case: &ArchiveCase, os: &str) -> Expect {
         assert!(n >= 6, "dist/licenses/mingw-w64 holds {n} files");
     }
     Expect { files, links }
+}
+
+/// The two lists of the case's Open SDK (the helper writes them in the form
+/// of `dist/open-sdk.*`): {path: sha256} and {path: target}, without `./`.
+fn sdk_lists(case: &ArchiveCase) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let files = std::fs::read_to_string(case.dir.join("open-sdk.files.sha256")).unwrap();
+    let links = std::fs::read_to_string(case.dir.join("open-sdk.symlinks")).unwrap();
+    let files = files
+        .lines()
+        .map(|l| {
+            let (sha, rel) = l.split_once("  ./").unwrap();
+            (rel.to_string(), sha.to_string())
+        })
+        .collect();
+    let links = links
+        .lines()
+        .map(|l| {
+            let (rel, target) = l.strip_prefix("./").unwrap().split_once(" -> ").unwrap();
+            (rel.to_string(), target.to_string())
+        })
+        .collect();
+    (files, links)
 }
 
 fn archive_text(out: &Path, suffix: &str, ext: &str, member: &str) -> String {
@@ -4359,16 +4418,16 @@ fn archives_have_the_names_and_the_tree_of_section_8_2() {
                 );
             }
         }
-        // Not here: z3, the Open SDK (R5b), the README and the examples (R7).
+        // Not here: the README and the examples (R7); in the Windows archive,
+        // z3 (the products have no z3.exe) and the Open SDK.
         for rel in l.files.keys().chain(l.links.keys()) {
-            for no in [
-                "libexec/z3",
-                "lib/cirka/sysroot/macos",
-                "README",
-                "share/examples",
-                "share/licenses/open-sdk",
-            ] {
+            for no in ["README", "share/examples", "share/licenses/open-sdk"] {
                 assert!(!rel.starts_with(no), "{os}: {rel}");
+            }
+            if os == "windows" {
+                for no in ["libexec/z3", "lib/cirka/sysroot/macos", "share/licenses/z3"] {
+                    assert!(!rel.starts_with(no), "{os}: {rel}");
+                }
             }
             assert!(!rel.contains("tsan"), "{os}: {rel}");
         }
@@ -4429,6 +4488,9 @@ fn archives_hold_the_library_roots_and_exactly_the_runtimes_of_section_8_3() {
 fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_windows() {
     let case = ArchiveCase::new("arch-links");
     let out = case.run_ok("out", &[]);
+    // The Linux and macOS archives also hold the Open SDK's links (R5b1), as its
+    // list says.
+    let (_, sdk_links) = sdk_lists(&case);
     for (os, suffix, ext) in ARCHIVES {
         let l = read_archive(&out, suffix, ext);
         if os == "windows" {
@@ -4457,7 +4519,7 @@ fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_wind
             .collect();
             assert_eq!(bin, want, "the 10 files of D1a");
         } else {
-            let want: BTreeMap<String, String> = [
+            let mut want: BTreeMap<String, String> = [
                 ("libexec/llvm/bin/clang", "clang-23"),
                 ("libexec/llvm/bin/ld.lld", "lld"),
                 ("libexec/llvm/bin/ld64.lld", "lld"),
@@ -4465,6 +4527,9 @@ fn archives_link_ld64_lld_to_lld_on_linux_and_macos_and_copy_everything_for_wind
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect();
+            for (rel, target) in &sdk_links {
+                want.insert(format!("{SDK_BASE}/{rel}"), target.clone());
+            }
             assert_eq!(l.links, want, "{os}");
             assert!(l.files.contains_key("libexec/llvm/bin/lld"), "{os}");
             // lld-link is in the releases, and is not ours.
@@ -4505,10 +4570,12 @@ fn the_windows_archive_says_whether_its_zips_builtins_are_those_of_the_linux_rel
     let out = case.dir.join("out");
     let text = archive_text(&out, "windows-x86_64", "zip", LLVM_BUILTINS);
     assert!(text.starts_with("linux-x86_64:"), "{text}");
-    // The macOS archive has no builtins, and says nothing of them.
+    // The macOS archive has no builtins, and says nothing of them (the
+    // lipo's line names the case's directory, whose name holds the word).
     let r = case.run("out-mac", &["--os", "macos"]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
-    assert!(!r.stdout.contains("builtins"), "{}", r.stdout);
+    assert!(!r.stdout.contains("Linux release copy"), "{}", r.stdout);
+    assert!(!r.stdout.contains("builtins-x86_64"), "{}", r.stdout);
 }
 
 #[test]
@@ -4524,15 +4591,21 @@ fn archives_hold_the_mingw_sysroot_of_the_layout_script_and_its_licences() {
     assert_eq!(removed.len(), 10);
     for (os, suffix, ext) in ARCHIVES {
         let l = read_archive(&out, suffix, ext);
+        // The mingw sysroot (the Open SDK below sysroot/macos is another test's).
         let sys: BTreeSet<String> = l
             .files
             .keys()
             .filter_map(|f| f.strip_prefix("lib/cirka/sysroot/"))
+            .filter(|f| !f.starts_with("macos/"))
             .map(String::from)
             .collect();
         if os == "macos" {
             assert!(sys.is_empty(), "{sys:?}");
-            assert!(!l.files.keys().any(|f| f.starts_with("share/")));
+            assert!(
+                !l.files
+                    .keys()
+                    .any(|f| f.starts_with("share/") && !f.starts_with("share/licenses/z3/"))
+            );
             continue;
         }
         let want: BTreeSet<String> = SYSROOT_FILES
@@ -4819,7 +4892,7 @@ fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
 
 /// (kind of the helper, the archive that holds the member, a piece of the
 /// member's name, the reason the script gives).
-const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 31] = [
     (
         "abs-name",
         MACOS_PIN_FILE,
@@ -4968,6 +5041,21 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
         "bin/ld.lld.exe",
         "encrypted",
     ),
+    // A corrupt bzip2 stream raises OSError ("Invalid data stream"), not
+    // BadZipFile: the link member is named in the first pass, and the regular
+    // member in the second is "cannot be read", not "cannot be written".
+    (
+        "zip-bz2-link",
+        WINDOWS_PIN_FILE,
+        "lib/bzlink",
+        "cannot be read",
+    ),
+    (
+        "zip-bz2-file",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "cannot be read (the archive is corrupt): Invalid data stream",
+    ),
 ];
 
 #[test]
@@ -4984,6 +5072,7 @@ fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
             assert!(err.contains(want), "{kind}: {want}: {err}");
         }
         assert!(!err.contains("Traceback"), "{kind}: {err}");
+        assert!(!err.contains("cannot be written"), "{kind}: {err}");
     }
     // Links that stay inside the tree are kept: the good archives have them
     // (ld.lld, clang), and the run passes.
@@ -5431,6 +5520,536 @@ fn the_archive_scripts_are_executable_and_parse() {
     }
     let r = python("scripts/dist-archive.py", &root(), &["--bogus"]);
     assert_eq!(r.code, 2, "{}", r.stderr);
+}
+
+// ---- z3 and the Open SDK in the archives (FEAT-0347, unit R5b1) ----
+
+/// The SHA-256 of `member` (below the top directory) of one of the case's
+/// pinned zips, as the helper computes it (the macOS bin/z3 are real Mach-O
+/// files, not text).
+fn pinned_zip_sha(case: &ArchiveCase, file: &str, member: &str) -> String {
+    let top = file.trim_end_matches(".zip");
+    let zip = case.pin_path(file);
+    let m = format!("{top}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["sha256", zip.to_str().unwrap(), m.as_str()],
+    );
+    assert_eq!(r.code, 0, "sha256 {m}: {}", r.stderr);
+    r.stdout.trim().to_string()
+}
+
+/// The slices of the fake lipo's fat file `member` of an archive, as
+/// (architecture, SHA-256) in their order.
+fn archive_fat_slices(out: &Path, suffix: &str, ext: &str, member: &str) -> Vec<(String, String)> {
+    let path = out.join(format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}"));
+    let m = format!("cirka-{ARCHIVE_VERSION}-{suffix}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["fat-sha256", path.to_str().unwrap(), m.as_str()],
+    );
+    assert_eq!(r.code, 0, "fat-sha256 {m}: {}", r.stderr);
+    r.stdout
+        .lines()
+        .map(|l| {
+            let (arch, sha) = l.split_once(' ').unwrap();
+            (arch.to_string(), sha.to_string())
+        })
+        .collect()
+}
+
+/// The text of `member` (below the top directory) of one of the case's
+/// pinned zips.
+fn pinned_zip_text(case: &ArchiveCase, file: &str, member: &str) -> String {
+    let top = file.trim_end_matches(".zip");
+    let zip = case.pin_path(file);
+    let m = format!("{top}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["cat", zip.to_str().unwrap(), m.as_str()],
+    );
+    assert_eq!(r.code, 0, "cat {m}: {}", r.stderr);
+    r.stdout
+}
+
+#[test]
+fn archives_hold_z3_and_the_open_sdk_as_section_8_3_says() {
+    let case = ArchiveCase::new("arch-z3-sdk");
+    let r = case.run("out", &[]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let out = case.dir.join("out");
+    let (sdk_files, sdk_links) = sdk_lists(&case);
+    let sdk_prefix = format!("{SDK_BASE}/");
+    let licence = pinned_zip_text(&case, Z3_LINUX_ZIP, "LICENSE.txt");
+    for (os, suffix, ext) in ARCHIVES {
+        let l = read_archive(&out, suffix, ext);
+        if os == "windows" {
+            // No z3.exe in the products: no z3, and never the Open SDK (8.3).
+            for rel in l.files.keys() {
+                assert!(!rel.contains("z3"), "{os}: {rel}");
+                assert!(!rel.starts_with("lib/cirka/sysroot/macos"), "{os}: {rel}");
+            }
+            continue;
+        }
+        assert_eq!(l.files["libexec/z3"].0, 0o755, "{os}: libexec/z3");
+        assert_eq!(
+            archive_text(&out, suffix, ext, "share/licenses/z3/LICENSE.txt"),
+            licence,
+            "{os}: the licence of z3"
+        );
+        // The Open SDK is exactly the tree of the two lists, with its links
+        // kept (one of them to a directory, one through it).
+        let files: BTreeMap<String, String> = l
+            .files
+            .iter()
+            .filter_map(|(f, (_, sha))| {
+                f.strip_prefix(sdk_prefix.as_str())
+                    .map(|r| (r.to_string(), sha.clone()))
+            })
+            .collect();
+        assert_eq!(files, sdk_files, "{os}: the files of the Open SDK");
+        let links: BTreeMap<String, String> = l
+            .links
+            .iter()
+            .filter_map(|(f, t)| {
+                f.strip_prefix(sdk_prefix.as_str())
+                    .map(|r| (r.to_string(), t.clone()))
+            })
+            .collect();
+        assert_eq!(links, sdk_links, "{os}: the links of the Open SDK");
+        assert!(
+            links.values().any(|t| t == "A"),
+            "{os}: the link to a directory"
+        );
+        // Its empty directory is not kept (an archive holds the directories
+        // above its files and links only; read_archive checks that).
+        assert!(
+            !l.dirs
+                .contains(&format!("{SDK_BASE}/usr/share/licenses/open-sdk/libiconv")),
+            "{os}"
+        );
+    }
+    // The Linux archive holds the Linux zip's bin/z3 as it is.
+    assert_eq!(
+        archive_text(&out, "linux-x86_64", "tar.xz", "libexec/z3"),
+        pinned_zip_text(&case, Z3_LINUX_ZIP, "bin/z3")
+    );
+    for want in [
+        "windows: no z3.exe in the products",
+        format!("{SDK_PIN_FILE}: 6 files and 4 links, the tree of").as_str(),
+        format!("{Z3_LINUX_ZIP}: size and sha256 are the pin's").as_str(),
+        format!("{SDK_PIN_FILE}: size and sha256 are the pin's").as_str(),
+    ] {
+        assert!(r.stdout.contains(want), "{want}: {}", r.stdout);
+    }
+}
+
+#[test]
+fn the_macos_z3_is_the_universal_of_the_two_zips_checked_slice_by_slice() {
+    let case = ArchiveCase::new("arch-z3-universal");
+    let r = case.run("out", &["--os", "macos"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let out = case.dir.join("out");
+    assert_eq!(
+        archive_fat_slices(&out, "macos-universal", "tar.xz", "libexec/z3"),
+        vec![
+            (
+                "x86_64".to_string(),
+                pinned_zip_sha(&case, Z3_X86_ZIP, "bin/z3")
+            ),
+            (
+                "arm64".to_string(),
+                pinned_zip_sha(&case, Z3_ARM_ZIP, "bin/z3")
+            ),
+        ]
+    );
+    // The two licences are the same text, copied once.
+    let licence = pinned_zip_text(&case, Z3_X86_ZIP, "LICENSE.txt");
+    assert_eq!(licence, pinned_zip_text(&case, Z3_ARM_ZIP, "LICENSE.txt"));
+    assert_eq!(
+        archive_text(
+            &out,
+            "macos-universal",
+            "tar.xz",
+            "share/licenses/z3/LICENSE.txt"
+        ),
+        licence
+    );
+    // The lipo's version (its first line that holds "version", as the real
+    // one prints its name alone on line 1: plan risk 10), the checks of the
+    // two slices before the lipo runs, and the check after it.
+    let lipo = case.dir.join("lipo");
+    for want in [
+        format!(
+            "llvm-lipo: {}: fake llvm-lipo version 23, mode good",
+            lipo.display()
+        ),
+        format!("{Z3_X86_ZIP}: bin/z3: one thin x86_64 slice"),
+        format!("{Z3_ARM_ZIP}: bin/z3: arm64 signature: SHA-256, 4096-byte pages, 2 pages match"),
+        "the universal libexec/z3 holds x86_64 and arm64, each slice the bin/z3 of its zip"
+            .to_string(),
+    ] {
+        assert!(r.stdout.contains(&want), "{want}: {}", r.stdout);
+    }
+    for not in ["lipo: fake-lipo", "a third line"] {
+        assert!(!r.stdout.contains(not), "{not}: {}", r.stdout);
+    }
+}
+
+#[test]
+fn the_lipo_version_line_is_the_first_one_with_version_or_else_the_first_line() {
+    // A lipo whose --version has no line with "version": its first line.
+    let case = ArchiveCase::new("arch-lipo-no-version");
+    let lipo = case.dir.join("lipo-no-version");
+    let r = case.run("out", &["--os", "macos", "--lipo", lipo.to_str().unwrap()]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let want = format!("llvm-lipo: {}: fake-lipo\n", lipo.display());
+    assert!(r.stdout.contains(&want), "{}", r.stdout);
+    assert!(!r.stdout.contains("nothing else"), "{}", r.stdout);
+}
+
+#[test]
+fn the_default_lipo_is_llvm_lipo_23_when_it_is_on_path() {
+    let case = ArchiveCase::new("arch-lipo-default");
+    let bin = case.dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::copy(case.dir.join("lipo"), bin.join("llvm-lipo-23")).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut cmd = case.base("out", false);
+    cmd.args(["--offline", "--epoch", "1700000000", "--os", "macos"])
+        .env("PATH", path)
+        .current_dir(&*case.dir);
+    let r = out_of(cmd.output().unwrap());
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let want = format!(
+        "llvm-lipo: {}: fake llvm-lipo version 23",
+        bin.join("llvm-lipo-23").display()
+    );
+    assert!(r.stdout.contains(&want), "{}", r.stdout);
+}
+
+#[test]
+fn the_windows_archive_takes_z3_exe_from_the_products_when_they_have_it() {
+    let case = ArchiveCase::new("arch-win-z3");
+    let r = case.run("out-none", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout.contains("windows: no z3.exe in the products"),
+        "{}",
+        r.stdout
+    );
+    let l = read_archive(&case.dir.join("out-none"), "windows-x86_64", "zip");
+    assert!(!l.files.contains_key("libexec/z3.exe"));
+    // R6 puts it in the products (not executable here: the archive makes it 0755).
+    let dir = case.products().join("windows");
+    std::fs::create_dir_all(dir.join("libexec")).unwrap();
+    std::fs::write(dir.join("libexec/z3.exe"), "a z3.exe of R6\n").unwrap();
+    archive_input(&["sums", dir.to_str().unwrap()]);
+    let r = case.run("out", &["--os", "windows"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stdout
+            .contains("windows: libexec/z3.exe from the products"),
+        "{}",
+        r.stdout
+    );
+    let out = case.dir.join("out");
+    let l = read_archive(&out, "windows-x86_64", "zip");
+    assert_eq!(l.files["libexec/z3.exe"].0, 0o755);
+    assert_eq!(
+        archive_text(&out, "windows-x86_64", "zip", "libexec/z3.exe"),
+        "a z3.exe of R6\n"
+    );
+    // Nothing else changed: the same files as without it, and z3.exe.
+    let mut want: BTreeSet<String> =
+        read_archive(&case.dir.join("out-none"), "windows-x86_64", "zip")
+            .files
+            .into_keys()
+            .collect();
+    want.insert("libexec/z3.exe".to_string());
+    let got: BTreeSet<String> = l.files.keys().cloned().collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn the_windows_archive_needs_no_z3_zip_no_open_sdk_and_no_lipo() {
+    // The z3 zips and the Open SDK go into the Linux and macOS archives only
+    // (8.3), and only the macOS archive runs the lipo.
+    let case = ArchiveCase::new("arch-win-alone");
+    for f in [Z3_LINUX_ZIP, Z3_X86_ZIP, Z3_ARM_ZIP, SDK_PIN_FILE] {
+        std::fs::remove_file(case.pin_path(f)).unwrap();
+    }
+    let nowhere = case.dir.join("no-such-lipo");
+    let nowhere = nowhere.to_str().unwrap();
+    case.run_ok("out", &["--os", "windows", "--lipo", nowhere]);
+    let case = ArchiveCase::new("arch-lin-nolipo");
+    let r = case.run("out", &["--os", "linux", "--lipo", nowhere]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(!r.stdout.contains("llvm-lipo"), "{}", r.stdout);
+    // The macOS archive needs it: a lipo that cannot be run is an error of
+    // the arguments (exit 2), before anything is read.
+    std::fs::remove_dir_all(case.dir.join("out")).unwrap();
+    let err = case.fails(2, &["--os", "macos", "--lipo", nowhere]);
+    assert!(
+        err.contains("--lipo") && err.contains("cannot be run"),
+        "{err}"
+    );
+}
+
+#[test]
+fn archive_refuses_a_wrong_z3_or_open_sdk_pin() {
+    let case = ArchiveCase::new("arch-z3-pins");
+    let pins = case.pins_text();
+    let wrong = "0".repeat(64);
+    for (file, header) in [
+        (Z3_LINUX_ZIP, "[z3-4.8.16.linux-x86_64]"),
+        (Z3_ARM_ZIP, "[z3-4.8.16.macos-arm64]"),
+        (SDK_PIN_FILE, "[open-sdk.macos-universal]"),
+    ] {
+        let at = pins.find(header).unwrap();
+        let key = "sha256 = \"";
+        let sha_at = at + pins[at..].find(key).unwrap() + key.len();
+        let good = &pins[sha_at..sha_at + 64];
+        let text = format!("{}{wrong}{}", &pins[..sha_at], &pins[sha_at + 64..]);
+        let bad = case.dir.join("pins-bad.toml");
+        std::fs::write(&bad, text).unwrap();
+        let err = case.fails(1, &["--pins", bad.to_str().unwrap()]);
+        for want in [file, good, wrong.as_str(), "sha256 is"] {
+            assert!(err.contains(want), "{file}: {want}: {err}");
+        }
+        // The size too.
+        let size_at = at + pins[at..].find("size = ").unwrap();
+        let end = size_at + pins[size_at..].find('\n').unwrap();
+        let size: u64 = pins[size_at + "size = ".len()..end].parse().unwrap();
+        let text = format!("{}size = {}{}", &pins[..size_at], size + 1, &pins[end..]);
+        std::fs::write(&bad, text).unwrap();
+        let err = case.fails(1, &["--pins", bad.to_str().unwrap()]);
+        for want in [
+            file.to_string(),
+            format!("size is {size}"),
+            format!("the pin says {}", size + 1),
+        ] {
+            assert!(err.contains(&want), "{file}: {want}: {err}");
+        }
+    }
+    // A pin that is not there at all.
+    let bad = case.dir.join("pins-missing.toml");
+    std::fs::write(
+        &bad,
+        pins.replacen("[z3-4.8.16.macos-arm64]", "[z3-4.8.16.macos-other]", 1),
+    )
+    .unwrap();
+    let err = case.fails(2, &["--pins", bad.to_str().unwrap()]);
+    assert!(err.contains("no [z3-4.8.16.macos-arm64]"), "{err}");
+}
+
+#[test]
+fn archive_refuses_a_z3_zip_without_one_bin_z3_and_one_licence() {
+    // (kind, --os, the zip, what the refusal says).
+    for (kind, os, file, reason) in [
+        (
+            "z3-no-bin",
+            "linux",
+            Z3_LINUX_ZIP,
+            "0 members are bin/z3 below the top directory; a z3 zip has exactly one",
+        ),
+        (
+            "z3-two-bin",
+            "linux",
+            Z3_LINUX_ZIP,
+            "2 members are bin/z3 below the top directory; a z3 zip has exactly one",
+        ),
+        (
+            "z3-bin-link",
+            "linux",
+            Z3_LINUX_ZIP,
+            "bin/z3 is a link, not a regular file",
+        ),
+        (
+            "z3-no-licence",
+            "macos",
+            Z3_X86_ZIP,
+            "0 members are LICENSE.txt in the top directory",
+        ),
+        ("z3-licence-differs", "macos", Z3_ARM_ZIP, "differ"),
+        // The bin/z3 of a macOS zip: one thin slice of its architecture, the
+        // arm64 one with a signature that matches (checked before the lipo).
+        (
+            "z3-arm-unsigned",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: the arm64 slice has no code signature",
+        ),
+        (
+            "z3-arm-bad-page",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: the arm64 slice's code signature does not match its contents: 1 of 2 pages differ",
+        ),
+        (
+            "z3-arm-is-x86",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: is for cpu x86_64, not arm64",
+        ),
+        (
+            "z3-arm-fat",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: holds 2 slices (arm64, x86_64), not one thin arm64 slice",
+        ),
+        (
+            "z3-x86-is-arm",
+            "macos",
+            Z3_X86_ZIP,
+            "bin/z3: is for cpu arm64, not x86_64",
+        ),
+        (
+            "z3-x86-fat",
+            "macos",
+            Z3_X86_ZIP,
+            "bin/z3: holds 2 slices (arm64, x86_64), not one thin x86_64 slice",
+        ),
+    ] {
+        let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
+        let err = case.fails(1, &["--os", os]);
+        for want in [file, reason] {
+            assert!(err.contains(want), "{kind}: {want}: {err}");
+        }
+        assert!(!err.contains("Traceback"), "{kind}: {err}");
+        if kind == "z3-licence-differs" {
+            assert!(err.contains(Z3_X86_ZIP), "{kind}: {err}");
+        }
+    }
+}
+
+#[test]
+fn archive_refuses_a_lipo_whose_slice_or_architectures_differ() {
+    let case = ArchiveCase::new("arch-lipo-bad");
+    let bad_slice = case.dir.join("lipo-bad-slice");
+    let err = case.fails(1, &["--os", "macos", "--lipo", bad_slice.to_str().unwrap()]);
+    for want in [
+        "the universal z3: the arm64 slice",
+        format!("is not bin/z3 of {Z3_ARM_ZIP}").as_str(),
+    ] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+    let bad_archs = case.dir.join("lipo-bad-archs");
+    let err = case.fails(1, &["--os", "macos", "--lipo", bad_archs.to_str().unwrap()]);
+    for want in ["-archs says 'x86_64'", "not exactly x86_64 and arm64"] {
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}
+
+#[test]
+fn archive_refuses_an_open_sdk_that_is_not_the_tree_of_the_lists() {
+    // (kind, what the refusal says), with the pinned archive named.
+    for (kind, reason) in [
+        (
+            "sdk-changed-file",
+            "(1 difference: files: 0 missing, 0 extra, 1 changed; links: 0 missing, 0 extra, 0 changed); \
+             the first 1: changed file './usr/include/stdio.h' (sha256 ",
+        ),
+        (
+            "sdk-missing-file",
+            "files: 1 missing, 0 extra, 0 changed; links: 0 missing, 0 extra, 0 changed); \
+             the first 1: missing file './usr/include/stdio.h'",
+        ),
+        (
+            "sdk-extra-file",
+            "files: 0 missing, 1 extra, 0 changed; links: 0 missing, 0 extra, 0 changed); \
+             the first 1: extra file './usr/include/extra.h'",
+        ),
+        (
+            "sdk-link-target",
+            "links: 0 missing, 0 extra, 1 changed); the first 1: changed link './usr/lib/libc.tbd' \
+             (to '../include/stdio.h', the list says 'libSystem.B.tbd')",
+        ),
+        (
+            "sdk-extra-link",
+            "links: 0 missing, 1 extra, 0 changed); the first 1: extra link './usr/lib/libm.tbd'",
+        ),
+        (
+            "sdk-hardlink",
+            "member 'MacOSX11.3.sdk/bin/hard': is a hard link",
+        ),
+        (
+            "sdk-top",
+            "the top directory is 'Other.sdk', not MacOSX11.3.sdk",
+        ),
+        (
+            "sdk-link-empty-dir",
+            "member 'usr/lib/empty': is a symbolic link to '../share/licenses/open-sdk/libiconv', \
+             a directory with no member below it",
+        ),
+    ] {
+        let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
+        let err = case.fails(1, &["--os", "macos"]);
+        for want in [SDK_PIN_FILE, reason] {
+            assert!(err.contains(want), "{kind}: {want}: {err}");
+        }
+        assert!(!err.contains("Traceback"), "{kind}: {err}");
+        // The Linux archive checks the same tree.
+        if kind == "sdk-extra-file" {
+            let err = case.fails(1, &["--os", "linux"]);
+            assert!(err.contains("extra file './usr/include/extra.h'"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn an_open_sdk_refusal_gives_the_counts_and_the_first_10_differences() {
+    let case = ArchiveCase::new("arch-sdk-many");
+    let mut list = std::fs::read_to_string(case.dir.join("open-sdk.files.sha256")).unwrap();
+    for i in 1..=12 {
+        list.push_str(&format!("{}  ./usr/include/more{i:02}.h\n", "0".repeat(64)));
+    }
+    let path = case.dir.join("many.files.sha256");
+    std::fs::write(&path, list).unwrap();
+    let err = case.fails(
+        1,
+        &["--os", "macos", "--open-sdk-files", path.to_str().unwrap()],
+    );
+    assert!(
+        err.contains("(12 differences: files: 12 missing, 0 extra, 0 changed; links: 0 missing, 0 extra, 0 changed); the first 10: "),
+        "{err}"
+    );
+    for i in 1..=10 {
+        assert!(
+            err.contains(&format!("missing file './usr/include/more{i:02}.h'")),
+            "{i}: {err}"
+        );
+    }
+    for i in [11, 12] {
+        assert!(!err.contains(&format!("more{i}.h")), "{i}: {err}");
+    }
+    // A list that is not in the form of dist/open-sdk.* is an error of the input.
+    std::fs::write(&path, "not a line of sha256sum\n").unwrap();
+    let err = case.fails(
+        2,
+        &["--os", "macos", "--open-sdk-files", path.to_str().unwrap()],
+    );
+    assert!(err.contains("line 1: not a line of the list"), "{err}");
+    // A line of the links list with two arrows is unclear: which is the target?
+    let links = case.dir.join("two-arrows.symlinks");
+    std::fs::write(&links, "./usr/lib/libc.tbd -> libSystem.B.tbd -> more\n").unwrap();
+    let err = case.fails(
+        2,
+        &[
+            "--os",
+            "macos",
+            "--open-sdk-symlinks",
+            links.to_str().unwrap(),
+        ],
+    );
+    assert!(err.contains("line 1: more than one ' -> '"), "{err}");
 }
 
 // ---- scripts/dist-scan-archives.sh (FEAT-0347, R5c, fix round 1) ----
@@ -6040,4 +6659,561 @@ fn the_checker_fails_a_release_workflow_that_scans_with_stand_ins() {
     let o = check_text(&read(RELEASE));
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     assert!(read(".github/workflows/ci.yml").contains("--allow-stand-ins"));
+}
+
+// ---- scripts/ci-z3.py (FEAT-0347, unit R6b) ----
+//
+// The pinned Linux z3 of the control line `ci-z3`, with fake pins and fake
+// zips (tests/dist/make_z3_inputs.py). Nothing is downloaded: `--zip` gives a
+// local file that goes through the same checks.
+
+const Z3_SCRIPT: &str = "scripts/ci-z3.py";
+const Z3_HELPER: &str = "tests/dist/make_z3_inputs.py";
+
+struct Z3Case {
+    dir: Tmp,
+}
+
+impl Z3Case {
+    fn new(name: &str) -> Z3Case {
+        let dir = fresh(name);
+        let r = python(Z3_HELPER, &root(), &[dir.join("in").to_str().unwrap()]);
+        assert_eq!(r.code, 0, "make_z3_inputs.py: {}", r.stderr);
+        Z3Case { dir }
+    }
+
+    fn input(&self, name: &str) -> PathBuf {
+        self.dir.join("in").join(name)
+    }
+
+    fn dest(&self) -> PathBuf {
+        self.dir.join("dest")
+    }
+
+    /// `ci-z3.py 4.8.16 DEST --pins <zip>.<why>pins.toml --zip <zip>.zip`.
+    fn run(&self, zip: &str, why: &str) -> Out {
+        let pins = if why.is_empty() {
+            format!("{zip}.pins.toml")
+        } else {
+            format!("{zip}.{why}.pins.toml")
+        };
+        self.run_with(
+            "4.8.16",
+            &self.input(&pins),
+            &self.input(&format!("{zip}.zip")),
+        )
+    }
+
+    fn run_with(&self, version: &str, pins: &Path, zip: &Path) -> Out {
+        python(
+            Z3_SCRIPT,
+            &self.dir,
+            &[
+                version,
+                self.dest().to_str().unwrap(),
+                "--pins",
+                pins.to_str().unwrap(),
+                "--zip",
+                zip.to_str().unwrap(),
+            ],
+        )
+    }
+
+    /// The names in the destination directory.
+    fn left(&self) -> Vec<String> {
+        let mut v: Vec<String> = match std::fs::read_dir(self.dest()) {
+            Ok(d) => d
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => vec![],
+        };
+        v.sort();
+        v
+    }
+}
+
+#[test]
+fn ci_z3_writes_only_the_solver_with_mode_0755_and_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Z3Case::new("z3-good");
+    let zip = std::fs::read(c.input("good.zip")).unwrap();
+    // A stale z3 of an earlier run is replaced; the directory is made with
+    // its parents.
+    let dest = c.dir.join("a/b/dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("z3"), b"old").unwrap();
+    std::fs::set_permissions(dest.join("z3"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let r = python(
+        Z3_SCRIPT,
+        &c.dir,
+        &[
+            "4.8.16",
+            dest.to_str().unwrap(),
+            "--pins",
+            c.input("good.pins.toml").to_str().unwrap(),
+            "--zip",
+            c.input("good.zip").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "ci-z3: z3 4.8.16 ({} bytes, sha256 {}) at {}/z3\n",
+            zip.len(),
+            sha256(&zip),
+            dest.display()
+        ),
+        "{}",
+        r.stdout
+    );
+    let z3 = dest.join("z3");
+    assert_eq!(
+        std::fs::read(&z3).unwrap(),
+        std::fs::read(c.input("solver.bin")).unwrap()
+    );
+    let meta = std::fs::symlink_metadata(&z3).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o755);
+    // Nothing else: not the library, the licence or a temporary file.
+    let names: Vec<String> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["z3"], "{names:?}");
+}
+
+#[test]
+fn ci_z3_refuses_a_wrong_size_or_sha256_before_it_opens_the_zip() {
+    // The bytes that are no zip have the right size and sha256 in "garbage":
+    // the refusals below come from the pin, so they are not "not a zip".
+    for zip in ["good", "garbage"] {
+        let c = Z3Case::new("z3-size");
+        let r = c.run(zip, "size");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains("bytes, the pin says") && !r.stderr.contains("zip:"),
+            "{zip}: {}",
+            r.stderr
+        );
+        assert!(r.stdout.is_empty(), "{}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+        let r = c.run(zip, "sha");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains("sha256")
+                && r.stderr.contains("the pin says")
+                && !r.stderr.contains("zip:"),
+            "{zip}: {}",
+            r.stderr
+        );
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+    // With the right size and sha256, the zip is opened and is not one.
+    let c = Z3Case::new("z3-garbage");
+    let r = c.run("garbage", "");
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("not a readable zip"), "{}", r.stderr);
+    assert!(c.left().is_empty(), "{:?}", c.left());
+    // The size is checked first: a file that is wrong in both says the size.
+    let r = c.run_with(
+        "4.8.16",
+        &c.input("good.size.pins.toml"),
+        &c.input("garbage.zip"),
+    );
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("bytes, the pin says"), "{}", r.stderr);
+    // A file that is not there.
+    let r = c.run_with("4.8.16", &c.input("good.pins.toml"), &c.input("absent.zip"));
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("not a file"), "{}", r.stderr);
+}
+
+#[test]
+fn ci_z3_refuses_a_zip_without_exactly_one_regular_bin_z3_under_one_top() {
+    for (zip, want) in [
+        ("two-tops", "2 members named bin/z3"),
+        // One bin/z3, but the zip has a second top directory (the real zip
+        // has one).
+        ("other-top", "2 top directories ('a', 'b')"),
+        ("twice", "2 members named bin/z3"),
+        ("link", "not a regular file"),
+        ("none", "no member TOP/bin/z3"),
+        ("deep", "not of the form TOP/bin/z3"),
+        ("no-top", "not of the form TOP/bin/z3"),
+        ("dir", "no member TOP/bin/z3"),
+        ("empty-member", "0 bytes"),
+    ] {
+        let c = Z3Case::new("z3-members");
+        // A z3 of an earlier run does not survive a refusal.
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run(zip, "");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains(want), "{zip}: {}", r.stderr);
+        assert!(r.stdout.is_empty(), "{zip}: {}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+}
+
+#[test]
+fn ci_z3_refuses_a_damaged_member_by_name_without_a_traceback() {
+    // The zips fit their pins (size and SHA-256), so the damage is found only
+    // when the member is read: zlib.error, lzma.LZMAError and a name flagged
+    // UTF-8 that is not UTF-8.
+    for (zip, want) in [
+        ("corrupt-deflate", "invalid block type"),
+        ("corrupt-lzma", "LZMAError"),
+        ("bad-utf8-name", "UnicodeDecodeError"),
+    ] {
+        let c = Z3Case::new("z3-damaged");
+        // A z3 of an earlier run does not survive the refusal.
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run(zip, "");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.starts_with("ci-z3: refused: ")
+                && r.stderr.contains(&format!("{zip}.zip"))
+                && r.stderr.contains(want)
+                && !r.stderr.contains("Traceback"),
+            "{zip}: {}",
+            r.stderr
+        );
+        if zip != "bad-utf8-name" {
+            // The member is named; the bad name cannot be.
+            assert!(r.stderr.contains("bin/z3"), "{zip}: {}", r.stderr);
+        }
+        assert!(r.stdout.is_empty(), "{zip}: {}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+}
+
+#[test]
+fn ci_z3_removes_an_older_solver_before_any_other_check_even_on_exit_2() {
+    let c = Z3Case::new("z3-old");
+    for (version, pins) in [
+        // A version that is malformed, one without a pin, and pins that
+        // cannot be read: all usage errors.
+        ("x.y", c.input("good.pins.toml")),
+        ("4.8.99", c.input("good.pins.toml")),
+        ("4.8.16", c.dir.join("absent.pins.toml")),
+        ("4.8.16", c.input("good.http.pins.toml")),
+    ] {
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run_with(version, &pins, &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{version}: {}{}", r.stdout, r.stderr);
+        assert!(c.left().is_empty(), "{version}: {:?}", c.left());
+    }
+    // A directory named z3 is not removed: usage error, nothing deleted.
+    std::fs::create_dir_all(c.dest().join("z3")).unwrap();
+    let r = c.run("good", "");
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(c.dest().join("z3").is_dir());
+}
+
+/// `make_z3_inputs.py download SCRIPT MODE DIR`: `run` of ci-z3.py with a fake
+/// opener, no network. Returns the lines (the solver's own `ci-z3:` line left
+/// out).
+fn z3_download(mode: &str) -> Vec<String> {
+    let dir = fresh(&format!("z3-dl-{mode}"));
+    let r = python(
+        Z3_HELPER,
+        &root(),
+        &[
+            "download",
+            root().join(Z3_SCRIPT).to_str().unwrap(),
+            mode,
+            dir.join("w").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{mode}: {}{}", r.stdout, r.stderr);
+    r.stdout
+        .lines()
+        .filter(|l| !l.starts_with("ci-z3: z3 "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn ci_z3_download_stops_at_the_size_plus_one_byte_and_leaves_nothing() {
+    // The pin says 10 bytes and the server never stops: 11 bytes are read,
+    // the size check refuses, and no temporary file is left.
+    assert_eq!(
+        z3_download("cap"),
+        [
+            "result: Refuse: the zip is 11 bytes, the pin says 10",
+            "opens: 1",
+            "served: 11",
+            "left: []",
+        ]
+    );
+}
+
+#[test]
+fn ci_z3_download_retries_three_times_from_the_start_and_cleans_up() {
+    // An error, then a reset after 5 bytes, then the whole zip: the third
+    // attempt wins, its file is the whole zip (the second one did not leave
+    // its 5 bytes in front).
+    assert_eq!(
+        z3_download("retry"),
+        ["result: ok", "opens: 3", "served: 5+zip", "left: ['z3']"]
+    );
+    // Three errors: refused, naming the url, and nothing is left.
+    let fail = z3_download("fail");
+    assert_eq!(fail.len(), 4, "{fail:?}");
+    assert!(
+        fail[0].starts_with("result: Refuse: the download of https://")
+            && fail[0].contains("failed"),
+        "{fail:?}"
+    );
+    assert_eq!(fail[1..], ["opens: 3", "served: 0", "left: []"]);
+    // Three resets in the middle of a body: the same, the partial file gone.
+    let mid = z3_download("midread");
+    assert!(
+        mid[0].starts_with("result: Refuse: the download of")
+            && mid[0].contains("connection reset"),
+        "{mid:?}"
+    );
+    assert_eq!(mid[1..], ["opens: 3", "served: 15", "left: []"]);
+}
+
+#[test]
+fn ci_z3_download_does_not_write_through_a_link_planted_at_the_temporary_name() {
+    // `.z3-download.part` is a link to a file of the tree: the link is
+    // removed and a new file made (O_EXCL, O_NOFOLLOW); the target is intact.
+    assert_eq!(
+        z3_download("symlink"),
+        [
+            "result: ok",
+            "opens: 1",
+            "served: 0+zip",
+            "left: ['z3']",
+            "victim: precious"
+        ]
+    );
+}
+
+#[test]
+fn ci_z3_refuses_a_directory_at_a_temporary_name_by_name_and_keeps_it() {
+    // `.z3-download.part` is a directory: a named refusal before anything is
+    // read (no traceback, no retries), and the directory is kept.
+    let d = z3_download("partdir");
+    assert_eq!(d.len(), 4, "{d:?}");
+    assert!(
+        d[0].starts_with("result: Refuse: ")
+            && d[0].ends_with(
+                ".z3-download.part is a directory, not a file this script writes: remove it"
+            ),
+        "{d:?}"
+    );
+    assert_eq!(
+        d[1..],
+        ["opens: 1", "served: 0", "left: ['.z3-download.part']"]
+    );
+    // `.z3.part`, where the solver is written, is a directory: the same, and
+    // no solver is left.
+    let c = Z3Case::new("z3-partdir");
+    std::fs::create_dir_all(c.dest().join(".z3.part")).unwrap();
+    let r = c.run("good", "");
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr
+            .contains(".z3.part is a directory, not a file this script writes"),
+        "{}",
+        r.stderr
+    );
+    assert!(!r.stderr.contains("Traceback"), "{}", r.stderr);
+    assert_eq!(c.left(), [".z3.part"]);
+    assert!(c.dest().join(".z3.part").is_dir());
+}
+
+#[test]
+fn ci_z3_refuses_a_pin_that_is_not_https_or_is_malformed_with_exit_2() {
+    let c = Z3Case::new("z3-pins");
+    let table = "[z3-4.8.16.linux-x86_64]";
+    let r = c.run("good", "http");
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(
+        r.stderr.contains(table) && r.stderr.contains("https"),
+        "{}",
+        r.stderr
+    );
+    assert!(c.left().is_empty(), "{:?}", c.left());
+    let good = std::fs::read_to_string(c.input("good.pins.toml")).unwrap();
+    let sha = sha256(&std::fs::read(c.input("good.zip")).unwrap());
+    let size = std::fs::metadata(c.input("good.zip")).unwrap().len();
+    for (what, text) in [
+        (
+            "size as a string",
+            good.replace(&format!("size = {size}"), &format!("size = \"{size}\"")),
+        ),
+        (
+            "size zero",
+            good.replace(&format!("size = {size}"), "size = 0"),
+        ),
+        (
+            "size negative",
+            good.replace(&format!("size = {size}"), "size = -5"),
+        ),
+        (
+            "size a float",
+            good.replace(&format!("size = {size}"), &format!("size = {size}.0")),
+        ),
+        ("no size", good.replace(&format!("size = {size}\n"), "")),
+        (
+            "sha256 in capitals",
+            good.replace(&sha, &sha.to_uppercase()),
+        ),
+        ("sha256 short", good.replace(&sha, &sha[..63])),
+        (
+            "no sha256",
+            good.replace(&format!("sha256 = \"{sha}\"\n"), ""),
+        ),
+        (
+            "no url",
+            good.replace("url = \"https://example.invalid/z3-4.8.16.zip\"\n", ""),
+        ),
+        (
+            "url with a space",
+            good.replace("z3-4.8.16.zip", "z3 4.8.16.zip"),
+        ),
+        (
+            "another version",
+            good.replace("version = \"4.8.16\"", "version = \"4.8.15\""),
+        ),
+        (
+            "no linux archive",
+            good.replace("linux-x86_64", "windows-x86_64"),
+        ),
+        ("not toml", "[z3-4.8.16\nsize=".to_string()),
+    ] {
+        assert_ne!(text, good, "{what}: the replacement did nothing");
+        let p = c.dir.join("bad.pins.toml");
+        std::fs::write(&p, text).unwrap();
+        let r = c.run_with("4.8.16", &p, &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{what}: {}{}", r.stdout, r.stderr);
+        // The message names the pins file and, but for a file that is not
+        // TOML, the table.
+        assert!(r.stderr.contains("bad.pins.toml"), "{what}: {}", r.stderr);
+        assert!(
+            what == "not toml" || r.stderr.contains("z3-4.8.16"),
+            "{what}: {}",
+            r.stderr
+        );
+        assert!(c.left().is_empty(), "{what}: {:?}", c.left());
+    }
+    // A pins file that is not there.
+    let r = c.run_with("4.8.16", &c.input("absent.toml"), &c.input("good.zip"));
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    // A version that the pins do not have, or that only another table has.
+    for v in ["4.8.99", "4.8.15", "5.0.0"] {
+        let r = c.run_with(v, &c.input("good.pins.toml"), &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{v}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.contains(&format!("[z3-{v}.linux-x86_64]")),
+            "{v}: {}",
+            r.stderr
+        );
+    }
+}
+
+#[test]
+fn ci_z3_takes_only_three_dot_separated_numbers_as_a_version() {
+    let c = Z3Case::new("z3-version");
+    // Four numbers are one too many (built here, so that no line of the file
+    // holds a dotted quad).
+    let four = ["4", "8", "16", "1"].join(".");
+    for v in [
+        four.as_str(),
+        "4.8",
+        "4",
+        "v4.8.16",
+        "4.8.x",
+        "04.8.16",
+        "4.08.16",
+        "4,8,16",
+        "4.8.16 ",
+        " 4.8.16",
+        "4.8.16\n",
+        "4.8.16-1",
+        "latest",
+        "",
+        "..",
+    ] {
+        let r = c.run_with(v, &c.input("good.pins.toml"), &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{v:?}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("is not a version"), "{v:?}: {}", r.stderr);
+        assert!(c.left().is_empty(), "{v:?}: {:?}", c.left());
+    }
+    // A missing argument is a usage error too.
+    let r = python(Z3_SCRIPT, &c.dir, &["4.8.16"]);
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+}
+
+#[test]
+fn ci_z3_reads_the_real_pins_of_the_repository() {
+    // The default pins file is dist/pins.toml: a zip that is not the pinned
+    // one is refused by the pin's size, after the table was found.
+    let c = Z3Case::new("z3-real");
+    let r = python(
+        Z3_SCRIPT,
+        &c.dir,
+        &[
+            "4.8.16",
+            c.dest().to_str().unwrap(),
+            "--zip",
+            c.input("good.zip").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("bytes, the pin says"), "{}", r.stderr);
+    let pins = read("dist/pins.toml");
+    let at = pins.find("[z3-4.8.16.linux-x86_64]").expect("the pin");
+    let size_line = pins[at..]
+        .lines()
+        .find(|l| l.starts_with("size = "))
+        .unwrap();
+    let size = size_line.trim_start_matches("size = ").trim();
+    assert!(
+        r.stderr.contains(&format!("the pin says {size}")),
+        "{size}: {}",
+        r.stderr
+    );
+    assert!(c.left().is_empty(), "{:?}", c.left());
+}
+
+#[test]
+fn ci_z3_follows_a_redirect_only_to_https() {
+    for (url, want) in [
+        (
+            "http://example.invalid/z3.zip",
+            "refused: the download is redirected to 'http://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "ftp://example.invalid/z3.zip",
+            "refused: the download is redirected to 'ftp://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "HTTP://example.invalid/z3.zip",
+            "refused: the download is redirected to 'HTTP://example.invalid/z3.zip', which is not https",
+        ),
+        (
+            "file:///etc/passwd",
+            "refused: the download is redirected to 'file:///etc/passwd', which is not https",
+        ),
+        (
+            "https://example.invalid/z3.zip",
+            "followed: https://example.invalid/z3.zip",
+        ),
+    ] {
+        let r = python(
+            Z3_HELPER,
+            &root(),
+            &["redirect", root().join(Z3_SCRIPT).to_str().unwrap(), url],
+        );
+        assert_eq!(r.code, 0, "{url}: {}", r.stderr);
+        assert_eq!(r.stdout.trim_end(), want, "{url}");
+    }
 }

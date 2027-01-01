@@ -267,6 +267,28 @@
 #                            green with 0 cases). Example:
 #                            `ci-memcheck: 1`, `ci-cases: net_tls_`,
 #                            `ci-shards: cirkalang-run`
+#   ci-z3: <version>         run every test job with the pinned Linux z3 of that
+#                            version (FEAT-0347, R6b; 10-testing.md §6.6): the
+#                            step `Fetch the pinned z3` runs scripts/ci-z3.py,
+#                            which downloads the zip
+#                            `[z3-<version>.linux-x86_64]` of dist/pins.toml
+#                            (4.8.16 today, the archives' z3), checks its size
+#                            and SHA-256 before opening it and writes only
+#                            `bin/z3`; scripts/ci-docker.sh mounts it read-only
+#                            and sets CIRKA_Z3, and each shard's log starts with
+#                            the solver's path and `--version` (the step fails
+#                            when it does not run, or does not print
+#                            `Z3 version <version> `). It is to compare the
+#                            shards that start z3 (unit, misc, cirkalang-run,
+#                            cirkalang-rest) with a run without the line (the
+#                            image's 4.8.12), e.g. `ci-z3: 4.8.16` with
+#                            the line
+#                            `ci-shards: lint,misc,unit,cirkalang-run,cirkalang-rest`.
+#                            Refused with ci-mode: bless and
+#                            when no such shard is run. The on-disk cache of
+#                            verification answers (`_build/`) is keyed by the
+#                            query text, not the solver; CI never restores
+#                            `_build/`, so each run starts empty
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -339,6 +361,7 @@ jobs:
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
       dist: ${{ steps.plan.outputs.dist }}
       dist_run: ${{ steps.plan.outputs.dist_run }}
+      z3: ${{ steps.plan.outputs.z3 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -715,15 +738,45 @@ jobs:
           fail-on-cache-miss: true
       - name: Restore the file times
         run: python3 -I scripts/ci-mtime.py
+      # `ci-z3: <version>` (FEAT-0347, R6b; 10-testing.md §6): the tests of
+      # every shard of the run use the pinned Linux z3 of that version, which
+      # scripts/ci-docker.sh mounts read-only (CIRKA_Z3_DIR) and names to the
+      # tests (CIRKA_Z3). Before the first `ci-docker.sh run`, so that the
+      # check below also has it set: nothing may be recompiled for it.
+      - name: Fetch the pinned z3 (ci-z3)
+        if: needs.plan.outputs.z3 != ''
+        env:
+          Z3: ${{ needs.plan.outputs.z3 }}
+        run: |
+          python3 -I scripts/ci-z3.py "$Z3" "$RUNNER_TEMP/cirka-z3"
+          echo "CIRKA_Z3_DIR=$RUNNER_TEMP/cirka-z3" >> "$GITHUB_ENV"
       - name: Check that nothing is recompiled
         if: matrix.name != 'lint'
         run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh fresh 2>&1 | tee "$RUNNER_TEMP/ci-logs/fresh.log"
       - name: Run ${{ matrix.name }}
         env:
           CMDS: ${{ matrix.cmds }}
+          Z3: ${{ needs.plan.outputs.z3 }}
         run: |
           set -o pipefail
           status=0
+          # Which z3 the tests use, from inside the container: the pinned one
+          # with `ci-z3` (CIRKA_Z3), else the image's. With `ci-z3` a z3 that
+          # does not run stops the job here.
+          z3print="$RUNNER_TEMP/z3-print.txt"
+          : > "$z3print"
+          if ! scripts/ci-docker.sh run bash -c 'echo "ci-z3: CIRKA_Z3=${CIRKA_Z3:-unset, the image z3 is $(command -v z3 || echo missing)}"; "${CIRKA_Z3:-z3}" --version' 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log" "$z3print"; then
+            if [ -n "$Z3" ]; then
+              echo "::error::the z3 of ci-z3 does not run"
+              exit 1
+            fi
+          fi
+          # z3 prints `Z3 version 4.8.16 - 64 bit`: with the line it is the
+          # version asked for.
+          if [ -n "$Z3" ] && ! grep -qF "Z3 version $Z3 " "$z3print"; then
+            echo "::error::the z3 of ci-z3 does not print Z3 version $Z3"
+            exit 1
+          fi
           while IFS= read -r cmd; do
             read -ra args <<<"$cmd"
             echo "::group::scripts/ci.sh $cmd"
@@ -1079,12 +1132,16 @@ jobs:
             | tee "$RUNNER_TEMP/dist-logs/image.log"
           docker run --rm cirka-dist-tools sh -c 'python3 --version && llvm-lipo --version' 2>&1 \
             | tee -a "$RUNNER_TEMP/dist-logs/image.log"
-      # The pinned llvm-mingw archives (dist/pins.toml), fetched once per pins file.
+      # The pinned files the archives need (dist/pins.toml: llvm-mingw, the z3 zips and the
+      # Open SDK), fetched once per pins file. Bump the version in the key (v2, v3, ...) when
+      # the set of pinned files that this job fetches changes: a key that was saved with
+      # fewer files would be restored as it is, and the missing files fetched on every run
+      # and never saved (the key is immutable).
       - id: pins
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
-          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+          key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - name: Build the archives
         env:
           VERSION: ${{ steps.ver.outputs.version }}
@@ -1109,7 +1166,8 @@ jobs:
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
-          key: dist-pins-v1-${{ hashFiles('dist/pins.toml') }}
+          # The restore step's key: change the two together.
+          key: dist-pins-v2-${{ hashFiles('dist/pins.toml') }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: dist-archives
