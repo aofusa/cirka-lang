@@ -227,8 +227,12 @@ KERNEL32.dll, bcrypt.dll; section 4.2) or in Z3_WINDOWS_EXTRA_DLLS (system
 DLLs that a CI build of z3.exe measured; empty until then), or it fails and is
 named; KERNEL32.dll and a UCRT DLL must be among them. The ok line lists the
 DLLs, sorted. DIR/LICENSE.txt is not empty and holds `MIT License` (z3's).
-`failed` and `skipped`: z3 for Windows was not built, and neither DIR/z3.exe
-nor DIR/LICENSE.txt may be there. Without --allow-missing the check then fails
+DIR/z3-patches.txt (R6c), the note the stage writes on its replacements in
+z3's source, is a regular file (not a link) of UTF-8 text that is not empty:
+a header that says `exactly N replacements` once, then one line
+`  src/<path>: <what>` per replacement (no `..`), N of them.
+`failed` and `skipped`: z3 for Windows was not built, and none of DIR/z3.exe,
+DIR/LICENSE.txt and DIR/z3-patches.txt may be there. Without --allow-missing the check then fails
 and names the status (for `failed` with the lines of the build log that the
 file holds after its first line); with --allow-missing an ok line says so and
 that the Windows archive will have no z3. There is no commit.txt check: z3.exe
@@ -2346,13 +2350,54 @@ def check_z3_windows_license(path):
     return f"{len(data)} bytes, holds 'MIT License'"
 
 
+Z3_WINDOWS_PATCHES_COUNT = re.compile(r"\bexactly ([0-9]+) replacements\b")
+Z3_WINDOWS_PATCHES_ENTRY = r"  (src/[A-Za-z0-9._/-]+): (\S.*)"
+
+
+def check_z3_windows_patches(path):
+    """The patch note z3-patches.txt (FEAT-0347 R6c) that the stage z3 writes
+    after its replacements: a regular file (not a link) of UTF-8 text that is
+    not empty; a header whose `exactly N replacements` is there once, then one
+    line `  <path>: <what>` per replacement, each path under src/ (no `..`),
+    and N equal to the number of those lines."""
+    if not os.path.lexists(path):
+        raise Bad("cannot read: missing (the stage z3 writes the note on its replacements for a build that succeeded)")
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise Bad("is not a regular file")
+    data = read(path)
+    if not data.strip():
+        raise Bad("empty (the note names the replacements made in z3's source)")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Bad("is not UTF-8 text")
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    first = next((i for i, line in enumerate(lines) if line.startswith("  ")), len(lines))
+    header, entries = lines[:first], lines[first:]
+    counts = Z3_WINDOWS_PATCHES_COUNT.findall("\n".join(header))
+    if len(counts) != 1:
+        raise Bad("the header does not say `exactly N replacements` once")
+    if not entries:
+        raise Bad("names no replacement")
+    for line in entries:
+        m = whole(Z3_WINDOWS_PATCHES_ENTRY, line)
+        if not m or ".." in m.group(1).split("/"):
+            raise Bad(f"the line {line!r} is not `  src/<path>: <what>`")
+    if int(counts[0]) != len(entries):
+        raise Bad(f"the header says exactly {counts[0]} replacements, and {len(entries)} lines name one")
+    return f"{len(entries)} replacements: " + ", ".join(whole(Z3_WINDOWS_PATCHES_ENTRY, line).group(1) for line in entries)
+
+
 def check_windows_z3(root, allow_missing=False):
     """DIR of build-cross.sh windows-z3 (see the docstring): [(path, error or
     None, note)]. A status that is not `built` fails unless `allow_missing`;
-    z3.exe and LICENSE.txt must then be absent."""
+    z3.exe, LICENSE.txt and z3-patches.txt must then be absent."""
     status_path = os.path.join(root, "z3-build.txt")
     exe = os.path.join(root, "z3.exe")
     lic = os.path.join(root, "LICENSE.txt")
+    note = os.path.join(root, "z3-patches.txt")
     try:
         text = read(status_path).decode("utf-8", "replace")
     except Bad as e:
@@ -2363,7 +2408,11 @@ def check_windows_z3(root, allow_missing=False):
         return [(status_path, f"the first line is {status!r}, not one of {', '.join(Z3_WINDOWS_STATUSES)}", None)]
     if status == "built":
         out = [(status_path, None, "built")]
-        for path, check in ((exe, check_z3_windows_exe), (lic, check_z3_windows_license)):
+        for path, check in (
+            (exe, check_z3_windows_exe),
+            (lic, check_z3_windows_license),
+            (note, check_z3_windows_patches),
+        ):
             try:
                 out.append((path, None, check(path)))
             except Bad as e:
@@ -2371,7 +2420,7 @@ def check_windows_z3(root, allow_missing=False):
         return out
     out = [
         (path, f"is there, but z3-build.txt says {status} (the stage writes it only for a build that succeeded)", None)
-        for path in (exe, lic)
+        for path in (exe, lic, note)
         if os.path.lexists(path)
     ]
     log = ""
@@ -4997,14 +5046,25 @@ def self_test():
         struct.pack_into("<H", data, pe + 24 + 68, subsystem)
         return bytes(data)
 
-    def z3_dir(status, exe=None, license=None, allow_missing=False):
+    def z3_dir(status, exe=None, license=None, allow_missing=False, note=b"auto", link_note=False):
         """The lines of check_windows_z3 on a directory with these files
-        (z3-build.txt, z3.exe, LICENSE.txt; None leaves one out)."""
+        (z3-build.txt, z3.exe, LICENSE.txt, z3-patches.txt; None leaves one
+        out; the note is by default the good one for `built` and none for the
+        other statuses; link_note makes z3-patches.txt a link to it)."""
+        if note == b"auto":
+            note = z3_note if status == z3_built else None
         with tempfile.TemporaryDirectory() as d:
-            for name, data in (("z3-build.txt", status), ("z3.exe", exe), ("LICENSE.txt", license)):
+            for name, data in (
+                ("z3-build.txt", status),
+                ("z3.exe", exe),
+                ("LICENSE.txt", license),
+                ("z3-patches-real.txt" if link_note else "z3-patches.txt", note),
+            ):
                 if data is not None:
                     with open(os.path.join(d, name), "wb") as f:
                         f.write(data)
+            if link_note:
+                os.symlink("z3-patches-real.txt", os.path.join(d, "z3-patches.txt"))
             lines = []
             for path, err, ok in check_windows_z3(d, allow_missing):
                 rel = os.path.relpath(path, d)
@@ -5019,8 +5079,79 @@ def self_test():
         "api-ms-win-crt-heap-l1-1-0.dll",
     ]
     z3_built = b"built\n"
+    # The note as the stage writes it (R6c; tests/cross_build.rs feeds the
+    # stage's own output to this check too).
+    z3_note_head = (
+        b"libexec/z3.exe was built by this project from the source archive of the tag z3-4.8.16 of z3 (commit "
+        + b"0" * 40
+        + b").\nThe build used exactly 4 replacements in that source, listed below.\n"
+        b"Each is in template code that no build instantiates and that newer clang rejects\n"
+        b"when the template is defined, so the program is what the source means.\n"
+        b"Every other file is unchanged. LICENSE.txt is the licence of z3.\n\n"
+    )
+    z3_note_lines = (
+        b"  src/math/lp/tail_matrix.h: ref_row and operator[] under #ifdef Z3DEBUG\n"
+        b"  src/math/lp/static_matrix.h: get( -> get_elem(\n"
+        b"  src/math/lp/column_info.h: m_low_bound -> m_lower_bound\n"
+        b"  src/math/lp/static_matrix_def.h: get_value_of_column_cell( -> get_val(\n"
+    )
+    z3_note = z3_note_head + z3_note_lines
     got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license)
-    expect("windows-z3 clean PE passes", "FAIL" not in got and got.count("ok   ") == 3, True)
+    expect("windows-z3 clean PE passes", "FAIL" not in got and got.count("ok   ") == 4, True)
+    expect(
+        "windows-z3 built prints the replacements of the note",
+        "ok   z3-patches.txt: 4 replacements: src/math/lp/tail_matrix.h, src/math/lp/static_matrix.h, "
+        "src/math/lp/column_info.h, src/math/lp/static_matrix_def.h" in got,
+        True,
+    )
+    for label, note, want in (
+        ("windows-z3 built without z3-patches.txt fails", None, "FAIL z3-patches.txt: cannot read: missing"),
+        ("windows-z3 empty z3-patches.txt fails", b"\n", "FAIL z3-patches.txt: empty"),
+        (
+            "windows-z3 z3-patches.txt whose number disagrees with its lines fails",
+            z3_note_head + z3_note_lines.split(b"\n", 1)[1],
+            "FAIL z3-patches.txt: the header says exactly 4 replacements, and 3 lines name one",
+        ),
+        (
+            "windows-z3 z3-patches.txt with a larger number fails",
+            z3_note.replace(b"exactly 4 ", b"exactly 5 "),
+            "FAIL z3-patches.txt: the header says exactly 5 replacements, and 4 lines name one",
+        ),
+        (
+            "windows-z3 z3-patches.txt without the number fails",
+            z3_note.replace(b"exactly 4 replacements", b"4 replacements"),
+            "FAIL z3-patches.txt: the header does not say `exactly N replacements` once",
+        ),
+        (
+            "windows-z3 z3-patches.txt without entries fails",
+            z3_note_head.replace(b"exactly 4 ", b"exactly 0 "),
+            "FAIL z3-patches.txt: names no replacement",
+        ),
+        (
+            "windows-z3 z3-patches.txt with a path outside src/ fails",
+            z3_note.replace(b"  src/math/lp/column_info.h:", b"  include/column_info.h:"),
+            "FAIL z3-patches.txt: the line '  include/column_info.h: m_low_bound -> m_lower_bound' is not",
+        ),
+        (
+            "windows-z3 z3-patches.txt with .. in a path fails",
+            z3_note.replace(b"  src/math/lp/column_info.h:", b"  src/../column_info.h:"),
+            "FAIL z3-patches.txt: the line '  src/../column_info.h: m_low_bound -> m_lower_bound' is not",
+        ),
+        (
+            "windows-z3 z3-patches.txt with an entry without a description fails",
+            z3_note.replace(b"column_info.h: m_low_bound -> m_lower_bound", b"column_info.h:"),
+            "FAIL z3-patches.txt: the line '  src/math/lp/column_info.h:' is not",
+        ),
+        (
+            "windows-z3 z3-patches.txt that is not UTF-8 fails",
+            z3_note + b"\xff\n",
+            "FAIL z3-patches.txt: is not UTF-8 text",
+        ),
+    ):
+        got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license, note=note)
+        expect(label, want in got and got.count("FAIL") == 1 and "ok   LICENSE.txt" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license, link_note=True)
+    expect("windows-z3 z3-patches.txt that is a link fails", "FAIL z3-patches.txt: is not a regular file" in got, True)
     expect(
         "windows-z3 prints the sorted DLL list",
         "4 DLLs: api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll, api-ms-win-crt-stdio-l1-1-0.dll, KERNEL32.dll" in got,
@@ -5128,6 +5259,18 @@ def self_test():
     expect(
         "windows-z3 skipped with LICENSE.txt present fails",
         "FAIL LICENSE.txt: is there, but z3-build.txt says skipped" in got and got.count("FAIL") == 2,
+        True,
+    )
+    got = z3_dir(b"skipped\n", allow_missing=True, note=z3_note)
+    expect(
+        "windows-z3 skipped with z3-patches.txt present fails",
+        "FAIL z3-patches.txt: is there, but z3-build.txt says skipped" in got and got.count("FAIL") == 1,
+        True,
+    )
+    got = z3_dir(z3_failed, allow_missing=True, note=z3_note)
+    expect(
+        "windows-z3 failed with z3-patches.txt present fails",
+        "FAIL z3-patches.txt: is there, but z3-build.txt says failed" in got and got.count("FAIL") == 1,
         True,
     )
     for label, status in (

@@ -16605,6 +16605,8 @@ fn the_z3_stage_builds_z3_from_the_pinned_source_with_llvm_mingw_alone() {
         "printf 'skipped\\n' > /out/z3-build.txt; \\",
         "cp /z3/z3.exe /out/z3.exe; \\",
         r#"cp "/z3/${Z3_SOURCE_TOP}/LICENSE.txt" /out/LICENSE.txt; \"#,
+        // The patch note (R6c) beside them, for `built` only.
+        "cp /z3/z3-patches.txt /out/z3-patches.txt; \\",
         "printf 'built\\n' > /out/z3-build.txt; \\",
         // The failed file: `failed`, `errors:`, the distinct error lines
         // (at most 300), the tail; the same lines in the image's log.
@@ -16612,19 +16614,67 @@ fn the_z3_stage_builds_z3_from_the_pinned_source_with_llvm_mingw_alone() {
         "{ printf 'failed\\nerrors:\\n'; cat /z3/errors.txt; tail -n 200 /z3/build.log; } > /out/z3-build.txt; \\",
         "echo \"z3 build errors:\"; \\",
         "cat /z3/errors.txt; \\",
-        // The patch step: four exact replacements, each old text once.
+        // The patch step: four exact replacements, each old text once, each
+        // entry (path, old, new, what) since R6c.
         "python3 -I -B -c 'import pathlib, sys; \\",
-        r##"("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif"),"##,
-        r#"("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)"),"#,
-        r#"("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)"), \"#,
-        r#"("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)")]; \"#,
-        r#"if d.count(o) != 1]; \"#,
+        r#"root, commit = pathlib.Path(sys.argv[1]), sys.argv[2]; \"#,
+        r##"("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif", "ref_row and operator[] under #ifdef Z3DEBUG"), \"##,
+        r#"("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)", "get( -> get_elem("), \"#,
+        r#"("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)", "m_low_bound -> m_lower_bound"), \"#,
+        r#"("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)", "get_value_of_column_cell( -> get_val(")]; \"#,
+        r#"for d, (p, o, n, w) in zip(data, patches) if d.count(o) != 1]; \"#,
         r#"bad and sys.exit("z3 source patch: " + "; ".join(bad)); \"#,
+        r#"[(root / p).write_bytes(d.replace(o, n)) for d, (p, o, n, w) in zip(data, patches)]; \"#,
+        // The note: the header with the commit and the number of entries,
+        // then one line per entry, next to the source, not in /out.
+        r#"(commit " + commit + ")."#,
+        r#""The build used exactly " + str(len(patches)) + " replacements in that source, listed below.""#,
+        "that no build instantiates and that newer clang rejects",
+        r#""when the template is defined, so the program is what the source means.""#,
+        r#""Every other file is unchanged. LICENSE.txt is the licence of z3.""#,
+        r#"(root.parent / "z3-patches.txt").write_text("\n".join(head + ["  " + p + ": " + w for p, o, n, w in patches]) + "\n", encoding="utf-8"); \"#,
         r#"print("z3 source: " + str(len(patches)) + " patches applied")' \"#,
+        r#""/z3/${Z3_SOURCE_TOP}" "${Z3_SOURCE_COMMIT}""#,
     ] {
         assert!(stage.contains(want), "the z3 stage lacks {want:?}");
     }
     assert_eq!(stage.matches("> /out/z3-build.txt").count(), 3, "{stage}");
+    // Each of the four entries has its description: four 4-tuples.
+    assert_eq!(stage.matches("(\"src/math/lp/").count(), 4, "{stage}");
+    // The note is written once, by the patch step, and copied once, in the
+    // `built` branch: after LICENSE.txt, before the status, before `else`.
+    assert_eq!(stage.matches("z3-patches.txt").count(), 3, "{stage}");
+    assert_eq!(stage.matches("/out/z3-patches.txt").count(), 1, "{stage}");
+    let built = [
+        stage.find("cp /z3/z3.exe /out/z3.exe;").unwrap(),
+        stage
+            .find(r#"cp "/z3/${Z3_SOURCE_TOP}/LICENSE.txt" /out/LICENSE.txt;"#)
+            .unwrap(),
+        stage
+            .find("cp /z3/z3-patches.txt /out/z3-patches.txt;")
+            .unwrap(),
+        stage
+            .find("printf 'built\\n' > /out/z3-build.txt;")
+            .unwrap(),
+        stage.find("    else \\\n").expect("the else of the build"),
+    ];
+    assert!(built.windows(2).all(|w| w[0] < w[1]), "{built:?}");
+    // In the patch step: the check, the replacements, the note, the print.
+    let patch = [
+        stage
+            .find("bad and sys.exit(\"z3 source patch: \"")
+            .unwrap(),
+        stage
+            .find("[(root / p).write_bytes(d.replace(o, n))")
+            .unwrap(),
+        stage
+            .find("(root.parent / \"z3-patches.txt\").write_text(")
+            .unwrap(),
+        stage
+            .find("print(\"z3 source: \" + str(len(patches)) + \" patches applied\")")
+            .unwrap(),
+    ];
+    assert!(patch.windows(2).all(|w| w[0] < w[1]), "{patch:?}");
     assert_eq!(stage.matches("apt-get install").count(), 1, "{stage}");
     // Two inline Pythons: the header check and the patch step.
     assert_eq!(stage.matches("python3 -I -B -c '").count(), 2, "{stage}");
@@ -16666,9 +16716,12 @@ fn the_z3_stage_builds_z3_from_the_pinned_source_with_llvm_mingw_alone() {
     ] {
         assert!(!stage.contains(refused), "the z3 stage has {refused:?}");
     }
-    // Only llvm-mingw's compilers: every clang is its own, and no other is named.
+    // Only llvm-mingw's compilers: every clang is its own, and no other is
+    // named (the patch note's header says once, in prose, why a newer clang
+    // needs the replacements).
+    assert_eq!(stage.matches("newer clang rejects").count(), 1, "{stage}");
     assert_eq!(
-        stage.matches("clang").count(),
+        stage.matches("clang").count() - 1,
         stage
             .matches("/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang")
             .count(),
@@ -16723,13 +16776,19 @@ fn z3_patch_python() -> String {
     code[..end].replace("\\\n", "")
 }
 
-/// Runs the patch step on the tree `root` (which has `src/math/lp/...`):
+/// The commit the patch step is given in the tests (as the stage passes
+/// Z3_SOURCE_COMMIT): forty hex digits.
+const Z3_TEST_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Runs the patch step on the tree `root` (which has `src/math/lp/...`;
+/// the note goes to its parent, as /z3/z3-patches.txt beside /z3/<top>):
 /// the exit code, stdout and stderr.
 fn run_z3_patches(root: &Path) -> (i32, String, String) {
     let r = Command::new("python3")
         .args(["-I", "-B", "-c"])
         .arg(z3_patch_python())
         .arg(root)
+        .arg(Z3_TEST_COMMIT)
         .output()
         .unwrap();
     (
@@ -16742,7 +16801,10 @@ fn run_z3_patches(root: &Path) -> (i32, String, String) {
 /// The patch step of the stage `z3` (fixes 1 and 2) on excerpts of the four
 /// files of z3 4.8.16: it makes the four replacements and says so; a second run finds
 /// none of the old texts and fails with each path and its count; a file whose
-/// old text occurs twice fails the step and changes no file.
+/// old text occurs twice fails the step and changes no file. Since R6c it
+/// writes the patch note beside the source (the header with the commit and
+/// the number 4, then one line per entry), which the windows-z3 checker
+/// accepts; a step that fails writes none.
 #[test]
 fn the_z3_patch_step_makes_four_exact_replacements_and_counts_them() {
     let tail_matrix = r##"#include "math/lp/lp_settings.h"
@@ -16778,11 +16840,57 @@ public:
         std::fs::write(lp.join("static_matrix_def.h"), static_matrix_def).unwrap();
     };
     let tmp = fresh("z3-patch");
-    write_tree(&tmp, static_matrix);
-    let (code, out, err) = run_z3_patches(&tmp);
+    let src = tmp.join("z3-z3-4.8.16");
+    write_tree(&src, static_matrix);
+    let (code, out, err) = run_z3_patches(&src);
     assert_eq!(code, 0, "{err}");
     assert_eq!(out, "z3 source: 4 patches applied\n");
-    let lp = tmp.join("src/math/lp");
+    // The note: the header, a blank line, one line per entry in the order of
+    // the list; nothing else is written next to the source.
+    let note_path = tmp.join("z3-patches.txt");
+    let note = std::fs::read_to_string(&note_path).unwrap();
+    let want_note = format!(
+        "libexec/z3.exe was built by this project from the source archive of the tag z3-4.8.16 of z3 (commit {Z3_TEST_COMMIT}).\n\
+         The build used exactly 4 replacements in that source, listed below.\n\
+         Each is in template code that no build instantiates and that newer clang rejects\n\
+         when the template is defined, so the program is what the source means.\n\
+         Every other file is unchanged. LICENSE.txt is the licence of z3.\n\
+         \n  src/math/lp/tail_matrix.h: ref_row and operator[] under #ifdef Z3DEBUG\n  \
+         src/math/lp/static_matrix.h: get( -> get_elem(\n  \
+         src/math/lp/column_info.h: m_low_bound -> m_lower_bound\n  \
+         src/math/lp/static_matrix_def.h: get_value_of_column_cell( -> get_val(\n"
+    );
+    assert_eq!(note, want_note);
+    let entries: Vec<&str> = note.lines().filter(|l| l.starts_with("  ")).collect();
+    assert_eq!(entries.len(), 4, "{note}");
+    assert!(note.contains(&format!("exactly {} replacements", entries.len())));
+    let mut names: Vec<String> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["z3-patches.txt", "z3-z3-4.8.16"]);
+    // The checker takes the note the step wrote.
+    let d = fresh("z3-patch-check");
+    std::fs::write(d.join("z3-build.txt"), "built\n").unwrap();
+    std::fs::write(
+        d.join("z3.exe"),
+        pe(
+            0x8664,
+            3,
+            &["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+        ),
+    )
+    .unwrap();
+    std::fs::write(d.join("LICENSE.txt"), "Z3\n\nMIT License\n").unwrap();
+    std::fs::copy(&note_path, d.join("z3-patches.txt")).unwrap();
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("z3-patches.txt: 4 replacements: src/math/lp/tail_matrix.h, "),
+        "{out}"
+    );
+    let lp = src.join("src/math/lp");
     let got = std::fs::read_to_string(lp.join("tail_matrix.h")).unwrap();
     let (open, close) = ("    struct ref_row {", "return ref_row(*this, i);}\n");
     let want = tail_matrix.replace(open, &format!("#ifdef Z3DEBUG\n{open}"));
@@ -16800,9 +16908,11 @@ public:
         std::fs::read_to_string(lp.join("static_matrix_def.h")).unwrap(),
         static_matrix_def.replace("A.get_value_of_column_cell(", "A.get_val(")
     );
-    // A second run: the old texts are gone.
-    let (code, out, err) = run_z3_patches(&tmp);
+    // A second run: the old texts are gone, and the note is not rewritten.
+    std::fs::remove_file(&note_path).unwrap();
+    let (code, out, err) = run_z3_patches(&src);
     assert_ne!(code, 0, "{out}");
+    assert!(!note_path.exists());
     for f in [
         "tail_matrix.h",
         "static_matrix.h",
@@ -16817,10 +16927,12 @@ public:
         );
     }
     // An old text that occurs twice: nothing is written.
-    let twice = fresh("z3-patch-twice");
+    let twice_tmp = fresh("z3-patch-twice");
+    let twice = twice_tmp.join("z3-z3-4.8.16");
     write_tree(&twice, &format!("{static_matrix}{static_matrix}"));
     let (code, _, err) = run_z3_patches(&twice);
     assert_ne!(code, 0);
+    assert!(!twice_tmp.join("z3-patches.txt").exists());
     assert!(
         err.contains("src/math/lp/static_matrix.h: the old text occurs 2 times, not once"),
         "{err}"
@@ -16843,7 +16955,8 @@ public:
 /// `build-cross.sh windows-z3` (R6a) builds the stage `z3-artifact` of the
 /// mingw image with the values of `[z3-4.8.16-source]`, the LLVM major and
 /// the Rust channel (no commit, no runtime flag), and copies z3-build.txt,
-/// then z3.exe and LICENSE.txt when it says `built`. `--z3-windows skip`
+/// then z3.exe, LICENSE.txt and z3-patches.txt (R6c) when it says `built`.
+/// `--z3-windows skip`
 /// reaches the build; `failed` and `skipped` copy z3-build.txt alone and
 /// remove the files of an older run; another first line is an error.
 #[test]
@@ -16856,7 +16969,7 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
     let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
     assert_eq!(
         words,
-        ["build", "create", "cp", "cp", "cp", "rm", "rmi"],
+        ["build", "create", "cp", "cp", "cp", "cp", "rm", "rmi"],
         "{:?}",
         run.calls
     );
@@ -16884,7 +16997,10 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
         .nth(1)
         .unwrap();
     assert!(tag.starts_with("cirka-cross-windows-z3:"), "{tag}");
-    for (i, f) in ["z3-build.txt", "z3.exe", "LICENSE.txt"].iter().enumerate() {
+    for (i, f) in ["z3-build.txt", "z3.exe", "LICENSE.txt", "z3-patches.txt"]
+        .iter()
+        .enumerate()
+    {
         assert!(
             run.calls[2 + i].starts_with(&format!("cp fakecid:/{f} ")),
             "{:?}",
@@ -16960,7 +17076,10 @@ fn build_cross_builds_z3_for_windows_with_the_pin() {
             run.stderr
         );
         assert!(out.join("z3-build.txt").is_file());
-        assert!(!out.join("z3.exe").exists() && !out.join("LICENSE.txt").exists());
+        // The files of the earlier `built` run are removed, the note too.
+        for f in ["z3.exe", "LICENSE.txt", "z3-patches.txt"] {
+            assert!(!out.join(f).exists(), "{f}");
+        }
     }
     let run = build_cross_env(
         "script-z3-failed",
@@ -17250,6 +17369,21 @@ fn the_windows_z3_checker_checks_the_status_the_pe_and_the_license() {
         "windows-z3 built without LICENSE.txt fails",
         "windows-z3 LICENSE.txt without MIT License fails",
         "windows-z3 empty LICENSE.txt fails",
+        // The patch note (R6c).
+        "windows-z3 built prints the replacements of the note",
+        "windows-z3 built without z3-patches.txt fails",
+        "windows-z3 empty z3-patches.txt fails",
+        "windows-z3 z3-patches.txt whose number disagrees with its lines fails",
+        "windows-z3 z3-patches.txt with a larger number fails",
+        "windows-z3 z3-patches.txt without the number fails",
+        "windows-z3 z3-patches.txt without entries fails",
+        "windows-z3 z3-patches.txt with a path outside src/ fails",
+        "windows-z3 z3-patches.txt with .. in a path fails",
+        "windows-z3 z3-patches.txt with an entry without a description fails",
+        "windows-z3 z3-patches.txt that is not UTF-8 fails",
+        "windows-z3 z3-patches.txt that is a link fails",
+        "windows-z3 skipped with z3-patches.txt present fails",
+        "windows-z3 failed with z3-patches.txt present fails",
         "windows-z3 failed fails without --allow-missing",
         "windows-z3 failed prints the stored log lines",
         "windows-z3 failed passes with --allow-missing",
@@ -17289,12 +17423,38 @@ fn the_windows_z3_checker_checks_the_status_the_pe_and_the_license() {
     )
     .unwrap();
     std::fs::write(d.join("LICENSE.txt"), license).unwrap();
+    // Without the note (R6c) a `built` directory fails, naming it.
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("z3-patches.txt: cannot read: missing"),
+        "{out}"
+    );
+    let note = "exactly 2 replacements\n\n  src/a.h: x -> y\n  src/b/c.h: p( -> q(\n";
+    std::fs::write(d.join("z3-patches.txt"), note).unwrap();
     let (code, out) = check_with_commit("windows-z3", &d, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("2 DLLs: api-ms-win-crt-runtime-l1-1-0.dll, KERNEL32.dll"),
         "{out}"
     );
+    assert!(
+        out.contains("z3-patches.txt: 2 replacements: src/a.h, src/b/c.h"),
+        "{out}"
+    );
+    // A number that disagrees with the lines.
+    std::fs::write(
+        d.join("z3-patches.txt"),
+        note.replace("exactly 2", "exactly 3"),
+    )
+    .unwrap();
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the header says exactly 3 replacements, and 2 lines name one"),
+        "{out}"
+    );
+    std::fs::write(d.join("z3-patches.txt"), note).unwrap();
     std::fs::write(
         d.join("z3.exe"),
         pe(

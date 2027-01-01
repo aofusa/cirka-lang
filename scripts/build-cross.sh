@@ -54,8 +54,10 @@
 #             before it unpacks it), with the LLVM major of windows-mingw.
 #             Outputs z3-build.txt, whose first line is built, failed or
 #             skipped (a failed configure or build does not fail the image: the
-#             file then holds the end of its log), and z3.exe and LICENSE.txt
-#             (z3's) when it is `built`. Takes none of --runtime, --tests and
+#             file then holds the end of its log), and z3.exe, LICENSE.txt
+#             (z3's) and z3-patches.txt (the note the stage writes on the
+#             replacements it made in the source, R6c) when it is `built`.
+#             Takes none of --runtime, --tests and
 #             --sdk; check it with check-cross-artifacts.py windows-z3
 #             [--allow-missing]
 #   linux     docker/Dockerfile.linux (FEAT-0347, R4; 23-distribution.md 6.1):
@@ -473,7 +475,7 @@ if [ "$os" = linux ]; then
     rm -rf "${out:?}/lib/cirka/rt"
 fi
 if [ "$os" = windows-z3 ]; then
-    rm -f "${out:?}/z3-build.txt" "${out:?}/z3.exe" "${out:?}/LICENSE.txt"
+    rm -f "${out:?}/z3-build.txt" "${out:?}/z3.exe" "${out:?}/LICENSE.txt" "${out:?}/z3-patches.txt"
 fi
 cid="$(docker create "$tag")"
 for f in ${files[@]+"${files[@]}"}; do
@@ -495,8 +497,9 @@ if [ "$os" = linux ]; then
     docker cp "$cid:/lib/cirka/rt" "$out/lib/cirka/rt"
 fi
 if [ "$os" = windows-z3 ]; then
-    # What the stage did is the first line of z3-build.txt: z3.exe and z3's
-    # LICENSE.txt are in the image only when it is `built`. `failed` and
+    # What the stage did is the first line of z3-build.txt: z3.exe, z3's
+    # LICENSE.txt and the patch note are in the image only when it is
+    # `built`. `failed` and
     # `skipped` are not errors of this script (the checker decides); any other
     # line is.
     docker cp "$cid:/z3-build.txt" "$out/z3-build.txt"
@@ -505,6 +508,7 @@ if [ "$os" = windows-z3 ]; then
         built)
             docker cp "$cid:/z3.exe" "$out/z3.exe"
             docker cp "$cid:/LICENSE.txt" "$out/LICENSE.txt"
+            docker cp "$cid:/z3-patches.txt" "$out/z3-patches.txt"
             ;;
         failed | skipped)
             echo "note: z3 for Windows was not built ($z3_status): $out/z3-build.txt" >&2

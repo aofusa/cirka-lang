@@ -65,7 +65,8 @@
 #               ([z3-4.8.16-source] of dist/pins.toml) with llvm-mingw's
 #               clang, and /out/z3-build.txt, whose first line is built,
 #               failed or skipped (section 9 below)
-#   z3-artifact FROM scratch: /z3-build.txt, and /z3.exe /LICENSE.txt when built
+#   z3-artifact FROM scratch: /z3-build.txt, and /z3.exe /LICENSE.txt
+#               /z3-patches.txt when built
 
 # ==========================================
 # 1. Tools
@@ -346,6 +347,15 @@ ENTRYPOINT ["/tests-win/none"]
 #   means. No flag that changes how every template is parsed (such as
 #   -fdelayed-template-parsing) is used. A changed list changes the image and
 #   so its cache key, as every change of this file does (23 section 8.3).
+# - Each entry of the list is (path, old, new, what), `what` a short English
+#   description. After the replacements the same Python writes the patch
+#   note /z3/z3-patches.txt (FEAT-0347 R6c): a header that names the tag,
+#   the commit (Z3_SOURCE_COMMIT), the number of replacements (the number of
+#   entries), why each keeps the program what the source means, and that
+#   every other file is unchanged, then one line `  <path>: <what>` per
+#   entry. So the note cannot drift from the replacements. The Windows
+#   archive carries it as share/licenses/z3/PATCHES.txt next to z3's
+#   LICENSE.txt.
 # - The compilers are llvm-mingw's x86_64-w64-mingw32-clang and -clang++, and
 #   its windres for the RC language that CMake enables for a Windows target,
 #   named in a toolchain file written here: programs come from this system,
@@ -370,9 +380,10 @@ ENTRYPOINT ["/tests-win/none"]
 #   that fails; warnings are not hidden (-w would also hide clang's warnings
 #   that are errors by default).
 # - /out/z3-build.txt says on its first line what happened: `built` (with
-#   /out/z3.exe and the archive's LICENSE.txt as /out/LICENSE.txt), `failed`
-#   (the configure, the build or the strip failed: no z3.exe and no
-#   LICENSE.txt, and the lines of the next bullet follow the first line), or
+#   /out/z3.exe, the archive's LICENSE.txt as /out/LICENSE.txt and the patch
+#   note as /out/z3-patches.txt), `failed` (the configure, the build or the
+#   strip failed: no z3.exe, no LICENSE.txt and no note, and the lines of the
+#   next bullet follow the first line), or
 #   `skipped` (Z3_WINDOWS=skip: the z3 source is neither fetched nor built;
 #   the stage `llvm-mingw` under this one still is). A failed build does not
 #   fail the image, so that the Windows archive can go out without z3 (23
@@ -437,7 +448,7 @@ RUN set -eu; \
     rm -f /z3/source.tar.gz; \
     test -f "/z3/${Z3_SOURCE_TOP}/LICENSE.txt"; \
     python3 -I -B -c 'import pathlib, sys; \
-        root = pathlib.Path(sys.argv[1]); \
+        root, commit = pathlib.Path(sys.argv[1]), sys.argv[2]; \
         pre = b"    virtual bool is_dense() const = 0;\n"; \
         blk = b"    struct ref_row {\n" \
             b"        const tail_matrix & m_A;\n" \
@@ -447,16 +458,22 @@ RUN set -eu; \
             b"    };\n" \
             b"    ref_row operator[](unsigned i) const { return ref_row(*this, i);}"; \
         patches = [ \
-            ("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif"), \
-            ("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)"), \
-            ("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)"), \
-            ("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)")]; \
-        data = [(root / p).read_bytes() for p, o, n in patches]; \
-        bad = [p + ": the old text occurs " + str(d.count(o)) + " times, not once" for d, (p, o, n) in zip(data, patches) if d.count(o) != 1]; \
+            ("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif", "ref_row and operator[] under #ifdef Z3DEBUG"), \
+            ("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)", "get( -> get_elem("), \
+            ("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)", "m_low_bound -> m_lower_bound"), \
+            ("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)", "get_value_of_column_cell( -> get_val(")]; \
+        data = [(root / p).read_bytes() for p, o, n, w in patches]; \
+        bad = [p + ": the old text occurs " + str(d.count(o)) + " times, not once" for d, (p, o, n, w) in zip(data, patches) if d.count(o) != 1]; \
         bad and sys.exit("z3 source patch: " + "; ".join(bad)); \
-        [(root / p).write_bytes(d.replace(o, n)) for d, (p, o, n) in zip(data, patches)]; \
+        [(root / p).write_bytes(d.replace(o, n)) for d, (p, o, n, w) in zip(data, patches)]; \
+        head = ["libexec/z3.exe was built by this project from the source archive of the tag z3-4.8.16 of z3 (commit " + commit + ").", \
+            "The build used exactly " + str(len(patches)) + " replacements in that source, listed below.", \
+            "Each is in template code that no build instantiates and that newer clang rejects", \
+            "when the template is defined, so the program is what the source means.", \
+            "Every other file is unchanged. LICENSE.txt is the licence of z3.", ""]; \
+        (root.parent / "z3-patches.txt").write_text("\n".join(head + ["  " + p + ": " + w for p, o, n, w in patches]) + "\n", encoding="utf-8"); \
         print("z3 source: " + str(len(patches)) + " patches applied")' \
-        "/z3/${Z3_SOURCE_TOP}"
+        "/z3/${Z3_SOURCE_TOP}" "${Z3_SOURCE_COMMIT}"
 
 # The configure, the build and the strip run in a subshell whose status the
 # `if` takes, as one chain of `&&` (`set -e` does not act inside a condition),
@@ -499,6 +516,7 @@ RUN set -eu; \
         > /z3/build.log 2>&1; then \
         cp /z3/z3.exe /out/z3.exe; \
         cp "/z3/${Z3_SOURCE_TOP}/LICENSE.txt" /out/LICENSE.txt; \
+        cp /z3/z3-patches.txt /out/z3-patches.txt; \
         printf 'built\n' > /out/z3-build.txt; \
     else \
         grep -E 'error:|^FAILED:|CMake Error' /z3/build.log | awk '!seen[$0]++' | head -n 300 > /z3/errors.txt; \
@@ -514,7 +532,8 @@ RUN set -eu; \
 # ==========================================
 # 10. The files of z3 for Windows
 # ==========================================
-# /z3-build.txt, and /z3.exe and /LICENSE.txt when its first line is `built`
+# /z3-build.txt, and /z3.exe, /LICENSE.txt and /z3-patches.txt when its
+# first line is `built`
 # (build-cross.sh windows-z3 copies them out; check-cross-artifacts.py
 # windows-z3 checks them). `docker create` needs an ENTRYPOINT here too.
 FROM scratch AS z3-artifact
