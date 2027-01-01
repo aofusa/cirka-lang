@@ -2946,6 +2946,29 @@ fn scan_reads_the_long_names_of_an_archive() {
         &ar_raw(&[("//", table.as_bytes()), ("/11", b"o")]),
     );
     assert_scan_fails(&c.run(), "4d", "lib/u.lib");
+    // A name that starts with `/` is a special member or `/<offset>`; any
+    // other is unreadable. The special members pass.
+    let c = Case::new();
+    c.put("lib/u.lib", &ar_raw(&[("/foo", b"o")]));
+    let out = c.run();
+    assert_scan_fails(&out, "4d", "lib/u.lib");
+    assert!(
+        out.stdout.contains("unreadable member name"),
+        "{}",
+        out.stdout
+    );
+    let c = Case::new();
+    c.put(
+        "lib/u.lib",
+        &ar_raw(&[
+            ("/", b"s"),
+            ("/SYM64/", b"s"),
+            ("/<ECSYMBOLS>/", b"s"),
+            ("/<HYBRIDMAP>/", b"s"),
+            ("plain.o/", b"o"),
+        ]),
+    );
+    assert_scan_passes(&c.run());
 }
 
 #[test]

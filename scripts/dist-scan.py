@@ -893,6 +893,13 @@ class NameBad(Exception):
     """A member name that cannot be read."""
 
 
+# The members of an `ar` archive whose names start with `/` and are not a
+# long name: the symbol tables (GNU `/` and `/SYM64/`, the two COFF linker
+# members `/`), the long-name table `//`, and the COFF tables of ARM64EC and
+# ARM64X. Any other name that starts with `/` is unreadable (fail closed).
+SPECIAL_MEMBERS = ("/", "//", "/SYM64/", "/<ECSYMBOLS>/", "/<HYBRIDMAP>/")
+
+
 def archive_members(ck, data):
     """[(name, payload)] of an `ar` archive, the names resolved: a GNU or COFF
     long name (`/<offset>` into the `//` member; it ends at the first NUL, or
@@ -904,6 +911,8 @@ def archive_members(ck, data):
     for name, payload in raw:
         if name.startswith("#1/"):
             name, payload = ck.bsd_member(name, payload)
+        elif name in SPECIAL_MEMBERS:
+            pass
         elif whole(r"/[0-9]+", name):
             start = int(name[1:])
             if table is None or start >= len(table):
@@ -911,7 +920,10 @@ def archive_members(ck, data):
             stops = [i for i in (table.find(b"\0", start), table.find(b"/\n", start)) if i >= 0]
             end = min(stops) if stops else len(table)
             name = table[start:end].decode("latin-1")
-        elif name.endswith("/") and name not in ("/", "//"):
+        elif name.startswith("/"):
+            # Not a special member and not `/<offset>`: no ar writes it.
+            raise NameBad
+        elif name.endswith("/"):
             name = name[:-1]
         out.append((name, payload))
     return out
