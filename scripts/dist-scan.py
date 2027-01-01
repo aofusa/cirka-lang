@@ -862,6 +862,37 @@ def elf_sections(data):
     return out
 
 
+SHT_GNU_VERNEED = 0x6FFFFFFE
+
+
+def elf_has_verneed(data):
+    """True when an ELF file has a section of type SHT_GNU_verneed
+    (`.gnu.version_r`): the file needs versions, so that the output of
+    `readelf -V` must show them. False when it has none or when its section
+    headers cannot be read (6b reports the shapes that matter)."""
+    h = elf_header(data)
+    if h is None:
+        return False
+    cls, e, _etype, shoff, shentsize, shnum, _strndx = h
+    if shoff == 0 or shentsize < (64 if cls == 2 else 40):
+        return False
+    try:
+        if shnum == 0:  # the count is in the size of section 0
+            if shoff + shentsize > len(data):
+                return False
+            size_at = 32 if cls == 2 else 20
+            fmt = "Q" if cls == 2 else "I"
+            (shnum,) = struct.unpack_from(e + fmt, data, shoff + size_at)
+        if shoff + shnum * shentsize > len(data):
+            return False
+        return any(
+            struct.unpack_from(e + "I", data, shoff + i * shentsize + 4)[0] == SHT_GNU_VERNEED
+            for i in range(shnum)
+        )
+    except (struct.error, OverflowError):
+        return False
+
+
 def compressed_problem(data):
     """Check 3: why a file's content cannot be checked because it is
     compressed (None when it is not)."""
@@ -1018,7 +1049,14 @@ class Readelf:
         `<offset>:   Name: GLIBC_2.34  Flags: none  Version: 3` line per needed
         version (the `Name:` of each entry under a `File:` line). The version
         definitions (`Version definition section ...`, what the file itself
-        defines) and the symbol versions do not count."""
+        defines) and the symbol versions do not count.
+
+        The reader fails closed: when the file has a section of type
+        SHT_GNU_verneed, the output must have the `Version needs section`
+        header, the `Name:` lines under each `File:` line must be as many as
+        its `Cnt:`, and a `Name index:` line (binutils prints it for an
+        invalid name offset) is an error. A file without that section needs
+        no version, and its output is not held to any of this."""
         readelf = self.resolve()
         env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
         try:
@@ -1037,26 +1075,68 @@ class Readelf:
             return Needs(None, None, None, None, (), f"readelf failed (exit {r.returncode})")
         if r.stderr:
             return Needs(None, None, None, None, (), "readelf reported a problem with the file")
+        try:
+            with open(path, "rb") as f:
+                has_verneed = elf_has_verneed(f.read())
+        except OSError as e:
+            return Needs(None, None, None, None, (), f"cannot read the file: {e.strerror}")
         maxima = {"GLIBC": None, "GLIBCXX": None, "CXXABI": None, "GCC": None}
         refused = []
         in_needs = False
         in_file = False
+        saw_header = False
+        declared = None  # the `Cnt:` of the `File:` line being read
+        counted = 0  # the `Name:` lines under it
+
+        def unfinished():
+            # The error of a `File:` line whose `Name:` lines are not `Cnt:`.
+            if declared is not None and has_verneed and counted != declared:
+                return (
+                    f"readelf's version needs are not recognised: a File line says "
+                    f"Cnt: {declared} and has {counted} Name lines"
+                )
+            return None
+
         for line in r.stdout.decode("ascii", "replace").split("\n"):
             if line.startswith("Version needs section"):
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
                 in_needs = True
                 in_file = False
+                saw_header = True
+                declared = None
                 continue
             if line.startswith("Version "):  # another section: definitions, symbols
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
                 in_needs = False
+                declared = None
                 continue
             if not in_needs:
                 continue
+            if re.search(r"\bName index: ", line):
+                return Needs(
+                    None, None, None, None, (), "readelf's version needs are not recognised: a Name index line (an invalid name offset)"
+                )
             if re.search(r"\bFile: ", line):
+                problem = unfinished()
+                if problem:
+                    return Needs(None, None, None, None, (), problem)
                 in_file = True
+                cnt = re.search(r"\bCnt: ([0-9]+)\s*$", line)
+                declared = int(cnt.group(1)) if cnt else None
+                counted = 0
+                if has_verneed and declared is None:
+                    return Needs(
+                        None, None, None, None, (), "readelf's version needs are not recognised: a File line has no Cnt"
+                    )
                 continue
             m = re.search(r"\bName: (\S+)", line)
             if not (in_file and m):
                 continue
+            counted += 1
             name = m.group(1)
             v = whole(r"(GLIBC|GLIBCXX|CXXABI|GCC)_([0-9]+(?:\.[0-9]+)*)", name)
             if v:
@@ -1065,6 +1145,19 @@ class Readelf:
                 maxima[v.group(1)] = ver if old is None or ver > old else old
             elif name.startswith(("GLIBC_", "GLIBCXX_", "CXXABI_")) and name not in refused:
                 refused.append(name)
+        problem = unfinished()
+        if problem:
+            return Needs(None, None, None, None, (), problem)
+        if has_verneed and not saw_header:
+            return Needs(
+                None,
+                None,
+                None,
+                None,
+                (),
+                "readelf's version needs are not recognised: the file has a .gnu.version_r section, "
+                "but the output has no 'Version needs section' header (a translated readelf?)",
+            )
         return Needs(maxima["GLIBC"], maxima["GLIBCXX"], maxima["CXXABI"], maxima["GCC"], tuple(refused), None)
 
 

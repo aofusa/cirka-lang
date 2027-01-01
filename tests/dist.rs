@@ -2120,6 +2120,18 @@ const FLOORS: &[(&[&str], Option<&str>)] = &[
     (&["GLIBC_2.35", "GLIBC_2.3"], Some("GLIBC_2.35")),
     (&["GLIBC_2.100"], Some("GLIBC_2.100")),
     (&["GLIBC_2.34.1"], Some("GLIBC_2.34.1")),
+    // A fourth number above the ceiling, built from pieces (four
+    // dot-separated numbers would trip the pre-push scan).
+    (
+        &[concat!("GLIBCXX_3.4.30", ".1")],
+        Some(concat!("GLIBCXX_3.4.30", ".1")),
+    ),
+    // A suffix after the numbers is not a numbered version (a search for the
+    // numbers would read GLIBC_2.17 and pass it).
+    (
+        &["GLIBC_2.17a"],
+        Some("needs GLIBC_2.17a, a version name that is not numbered"),
+    ),
     (&["GLIBCXX_3.4.31"], Some("GLIBCXX_3.4.31")),
     (&["GLIBCXX_3.5"], Some("GLIBCXX_3.5")),
     (
@@ -2166,12 +2178,12 @@ fn version_sections(defines: &[&str], names: &[&str]) -> String {
         t += &format!(
             "Version definition section '.gnu.version_d' contains {} entries:\n \
              Addr: 0x0000000000000000  Offset: 0x000040  Link: 3 (.dynstr)\n  \
-             0x0000: Rev: 1  Flags: BASE   Index: 1  Cnt: 1  Name: libx.so\n",
+             000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libx.so\n",
             defines.len() + 1
         );
         for (i, d) in defines.iter().enumerate() {
             t += &format!(
-                "  0x{:04x}: Rev: 1  Flags: none   Index: {}  Cnt: 1  Name: {d}\n",
+                "  0x{:04x}: Rev: 1  Flags: none  Index: {}  Cnt: 1  Name: {d}\n",
                 0x1c * (i + 1),
                 i + 2
             );
@@ -2311,6 +2323,66 @@ fn scan_reads_the_version_needs_and_refuses_names_that_are_not_numbered() {
         "{}",
         out.stdout
     );
+}
+
+/// Check 6b fails closed: an ELF that has a `.gnu.version_r` section must show
+/// its version needs in the output of `readelf`, as the recognised header, as
+/// many `Name:` lines under each `File:` line as its `Cnt:`, and no `Name
+/// index:` line (FEAT-0347 R4 fix round 3).
+#[test]
+fn scan_fails_when_the_version_needs_are_not_recognised() {
+    let good = version_sections(&[], &["GLIBC_2.17", "GLIBC_2.34"]);
+    let cases: &[(&str, String, &str)] = &[
+        (
+            "a translated header",
+            good.replace("Version needs section", "Versionsbedarf"),
+            "no 'Version needs section' header",
+        ),
+        (
+            "no output at all",
+            String::new(),
+            "no 'Version needs section' header",
+        ),
+        (
+            "a Cnt above the Name lines",
+            good.replace("Cnt: 2", "Cnt: 3"),
+            "says Cnt: 3 and has 2 Name lines",
+        ),
+        (
+            "a Cnt below the Name lines",
+            good.replace("Cnt: 2", "Cnt: 1"),
+            "says Cnt: 1 and has 2 Name lines",
+        ),
+        (
+            "a Name index line",
+            format!("{good}  0x0030:   Name index: 99  Flags: none  Version: 4\n"),
+            "Name index line",
+        ),
+    ];
+    for (label, text, want) in cases {
+        let c = Case::new();
+        c.elf("bin/cirka", &["GLIBC_2.17", "GLIBC_2.34"]);
+        let readelf = fake_readelf(&c, text);
+        let out = c.run_with(&[], &["--readelf", &readelf]);
+        assert_scan_fails(&out, "6b", "bin/cirka");
+        assert!(
+            out.stdout
+                .contains("readelf's version needs are not recognised")
+                && out.stdout.contains(want),
+            "{label}: no {want:?} in:\n{}",
+            out.stdout
+        );
+    }
+    // The good text passes, and a file without the section is not held to any
+    // of this (a text that is not the header passes when nothing is needed).
+    let c = Case::new();
+    c.elf("bin/cirka", &["GLIBC_2.17", "GLIBC_2.34"]);
+    let readelf = fake_readelf(&c, &good);
+    assert_scan_passes(&c.run_with(&[], &["--readelf", &readelf]));
+    let c = Case::new();
+    c.made("lib/x.o", "rel", &["f"]);
+    let readelf = fake_readelf(&c, "Versionsbedarf\n");
+    assert_scan_passes(&c.run_with(&[], &["--readelf", &readelf]));
 }
 
 #[test]

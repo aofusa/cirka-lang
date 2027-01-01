@@ -38,7 +38,7 @@
 #
 # --from and --out must not be empty, and must not be the same directory or one
 # inside the other (resolved paths; the build outputs are never --out's to
-# replace), which is exit 2. Every requested system's inputs are checked before
+# replace), which is exit 2; so is the root directory `/` as either. Every requested system's inputs are checked before
 # any OUT/<os> is replaced.
 #
 # The standard library and the C header are not built: with and without --from
@@ -154,14 +154,23 @@ if [ "$out_given" = 1 ] && [ -z "$out" ]; then
     usage
     exit 2
 fi
+# The file system root is never a directory to read from or to write into.
+not_root() {
+    if [ "$(realpath -m -- "$2")" = / ]; then
+        echo "dist-products: $1 $2 is the root directory of the file system" >&2
+        exit 2
+    fi
+}
 if [ -n "$from" ]; then
     from="$(absolute "$from")"
+    not_root --from "$from"
     if [ ! -d "$from" ]; then
         echo "dist-products: --from $from is not a directory" >&2
         exit 2
     fi
 fi
 if [ -n "$out" ]; then out="$(absolute "$out")"; else out="$root/docs/artifacts/products"; fi
+not_root --out "$out"
 
 # The outputs of build-cross.sh: FROM/<system>/.
 cross="${from:-$root/docs/artifacts/cross}"
@@ -171,7 +180,11 @@ cross="${from:-$root/docs/artifacts/cross}"
 # symlink or `..` does not hide it).
 resolved_out="$(realpath -m -- "$out")"
 resolved_cross="$(realpath -m -- "$cross")"
-inside() { case "$1/" in "$2"/*) return 0 ;; *) return 1 ;; esac; }
+# `$1` is `$2` or below it (the root holds everything: "$2"/ would be //).
+inside() {
+    [ "$2" = / ] && return 0
+    case "$1/" in "$2"/*) return 0 ;; *) return 1 ;; esac
+}
 if inside "$resolved_out" "$resolved_cross" || inside "$resolved_cross" "$resolved_out"; then
     echo "dist-products: --out $out and the build outputs $cross are the same directory or one is inside the other" >&2
     exit 2
@@ -325,8 +338,9 @@ cross_dir() {
 }
 
 # With --from: the commit each build says it is of, next to this checkout's
-# HEAD. An empty or missing commit.txt, or one that is not a prefix of HEAD, is
-# refused unless --allow-commit-mismatch (printed in any case).
+# HEAD. An empty or missing commit.txt, one that is not 7 to 40 lowercase hex
+# digits (white space around them is ignored), or one that is not a prefix of
+# HEAD, is refused unless --allow-commit-mismatch (printed in any case).
 commits_ok() {
     local head name dir text bad=0
     head="$(git rev-parse HEAD 2>/dev/null || true)"
@@ -334,13 +348,20 @@ commits_ok() {
     for name in $systems; do
         dir="$(cross_dir "$name")"
         if [ -f "$cross/$dir/commit.txt" ]; then
-            text="$(tr -d '[:space:]' < "$cross/$dir/commit.txt")"
+            # Only the white space around the text goes (the line end): a space
+            # inside it stays, and makes it no hash.
+            text="$(cat -- "$cross/$dir/commit.txt")"
+            text="${text#"${text%%[![:space:]]*}"}"
+            text="${text%"${text##*[![:space:]]}"}"
         else
             text=""
         fi
         echo "==> dist-products: $dir/commit.txt: ${text:-(missing or empty)}"
         if [ -z "$text" ]; then
             echo "dist-products: $name: $cross/$dir/commit.txt is missing or empty, so the commit of the build is unknown" >&2
+            bad=1
+        elif ! [[ "$text" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "dist-products: $name: $dir/commit.txt is not a commit hash (7 to 40 lowercase hex digits), so the commit of the build is unknown" >&2
             bad=1
         elif [ -z "$head" ]; then
             echo "dist-products: $name: this checkout has no HEAD to compare $dir/commit.txt with" >&2

@@ -2101,6 +2101,24 @@ def check_mingw_tests(root, list_path):
 MSVC_TRIPLE = "x86_64-pc-windows-msvc"
 
 
+def msvc_member_problem(data):
+    """The msvc runtime is made of objects that the linker takes whole: regular
+    COFF objects, or big-object ones (`0x0000 0xFFFF`, version 2 or more). A
+    short import object (version 0) or an anonymous LTCG object (version 1)
+    starts the same way and holds no code of the runtime. The text of the
+    first such member, or None. (The mingw import libraries are not held to
+    this: `coff_machine` reads both forms for them.)"""
+    for name, payload in archive_members(data):
+        if name in ("/", "//") or name.startswith("/<"):
+            continue
+        if payload[:4] == b"\0\0\xff\xff":
+            version = u16(payload, 4)
+            if version < 2:
+                kind = "a short import object" if version == 0 else "an anonymous object"
+                return f"member {name!r} is {kind} (version {version}), not a COFF object of the runtime"
+    return None
+
+
 def check_msvc_runtime(root):
     """DIR/rt/ of `build-cross.sh windows-mingw --runtime`, when there is one:
     the release and debug `cirka_rt.lib` of the msvc triple, which the
@@ -2122,6 +2140,9 @@ def check_msvc_runtime(root):
             if not data.startswith(b"!<arch>\n"):
                 raise Bad("not an archive (no `!<arch>` header)")
             n = check_coff_archive(data)
+            problem = msvc_member_problem(data)
+            if problem:
+                raise Bad(problem)
         except Bad as e:
             results.append((path, f"{label}: {e}", None))
             continue
@@ -3281,6 +3302,24 @@ def self_test():
     expect("msvc debug runtime as a GNU/ELF archive", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: debug: 1 members not for x86-64" in got, True)
     got = msvc_dir(coff_lib(b"r", machine=0xAA64), coff_lib(b"d"))
     expect("msvc runtime for another machine", "release: 2 members not for x86-64" in got, True)
+    # Short import objects (version 0) and anonymous objects (version 1) start
+    # with 0x0000 0xFFFF like a big object but are no objects of the runtime.
+    def version_lib(version):
+        obj = b"\0\0\xff\xff" + struct.pack("<HH", version, PE_MACHINE_X86_64) + b"\0" * 20
+        return ar([("/", b"\0\0\0\0"), ("//", b"\0\0"), ("a.obj/", coff_obj()), ("imp.obj/", obj)])
+
+    for version, kind in ((0, "a short import object"), (1, "an anonymous object"), (2, None)):
+        got = msvc_dir(version_lib(version), coff_lib(b"d"))
+        if kind:
+            expect(
+                f"msvc runtime with {kind}",
+                f"FAIL rt/x86_64-pc-windows-msvc/cirka_rt.lib: release: member 'imp.obj/' is {kind} (version {version})" in got,
+                True,
+            )
+        else:
+            expect("msvc runtime with a big-object member of version 2", "FAIL" not in got, True)
+    got = msvc_dir(coff_lib(b"r"), ar([("/", b"\0\0\0\0"), ("s0.obj/", b"\0\0\xff\xff" + struct.pack("<HH", 0, PE_MACHINE_X86_64) + b"\0" * 20)]))
+    expect("msvc debug runtime made of import objects", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: debug: member 's0.obj/' is a short import object" in got, True)
     same = coff_lib(b"same")
     got = msvc_dir(same, same)
     expect("msvc runtime identical files", "FAIL rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib: the same bytes as the release runtime" in got, True)
@@ -3403,6 +3442,12 @@ def self_test():
             ("CXXABI_TM_1", ["CXXABI_1.3.13", "CXXABI_TM_1"], "needs CXXABI_TM_1, a version name that is not numbered", "CXXABI_1.3.13]"),
             ("CXXABI_FLOAT128", ["CXXABI_FLOAT128"], "needs CXXABI_FLOAT128, a version name that is not numbered", "no GLIBC, GLIBCXX or CXXABI version]"),
             ("GLIBCXX_DEBUG_MESSAGE_LENGTH", ["GLIBCXX_3.4", "GLIBCXX_DEBUG_MESSAGE_LENGTH"], "needs GLIBCXX_DEBUG_MESSAGE_LENGTH, a version name", "GLIBCXX_3.4]"),
+            # A suffix after the numbers is not a numbered version: a search for
+            # the numbers would read GLIBC_2.17 and pass it.
+            ("GLIBC_2.17a", ["GLIBC_2.17a"], "needs GLIBC_2.17a, a version name that is not numbered", "no GLIBC, GLIBCXX or CXXABI version]"),
+            # A fourth number above the ceiling (built from pieces: four
+            # dot-separated numbers would trip the pre-push scan).
+            ("GLIBCXX_3.4.30 with a fourth number", ["GLIBC_2.34", "GLIBCXX_3.4.30" + ".1"], "needs GLIBCXX_3.4.30" + ".1 (the floor is 3.4.30)", "GLIBCXX_3.4.30" + ".1]"),
         ):
             got = linux_dir(elf_bytes(names))
             expect(f"linux exe needing {label}", want in got, True)
@@ -3421,8 +3466,8 @@ def self_test():
         fake_text = (
             "Version definition section '.gnu.version_d' contains 2 entries:\n"
             " Addr: 0x0000000000000000  Offset: 0x000040  Link: 3 (.dynstr)\n"
-            "  0x0000: Rev: 1  Flags: BASE   Index: 1  Cnt: 1  Name: libx.so\n"
-            "  0x001c: Rev: 1  Flags: none   Index: 2  Cnt: 1  Name: GLIBC_2.99\n"
+            "  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libx.so\n"
+            "  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GLIBC_2.99\n"
             "\n"
             "Version needs section '.gnu.version_r' contains 1 entry:\n"
             " Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n"
@@ -3441,6 +3486,23 @@ def self_test():
                 "FAIL" not in got and "needs at most GLIBC_2.34 (" in got and "2.99" not in got,
                 True,
             )
+            # The reader fails closed: bin/cirka has a .gnu.version_r section, so
+            # the output must show it (FEAT-0347 R4 fix round 3).
+            for label, text, want in (
+                ("a translated header", fake_text.replace("Version needs section", "Versionsbedarf"), "no 'Version needs section' header"),
+                ("no output", "", "no 'Version needs section' header"),
+                ("a Cnt above the Name lines", fake_text.replace("Cnt: 2", "Cnt: 3"), "says Cnt: 3 and has 2 Name lines"),
+                ("a Cnt below the Name lines", fake_text.replace("Cnt: 2", "Cnt: 1"), "says Cnt: 1 and has 2 Name lines"),
+                ("a Name index line", fake_text + "  0x0030:   Name index: 99  Flags: none  Version: 4\n", "Name index line"),
+            ):
+                with open(fake, "w") as f:
+                    f.write("#!/bin/sh\ncat <<'EOF'\n" + text + "EOF\n")
+                got = linux_dir(at_floor, readelf=fake)
+                expect(
+                    f"linux fails closed on {label}",
+                    "FAIL bin/cirka: " in got and "readelf's version needs are not recognised" in got and want in got,
+                    True,
+                )
         got = linux_dir(at_floor, readelf="/nonexistent/readelf")
         expect("linux with no readelf", "FAIL bin/cirka: cannot read the versions it needs" in got, True)
         got = linux_dir(at_floor, archives={"pic": elf_ar([elf_bytes(etype=ET_REL, machine=183)])})

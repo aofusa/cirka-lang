@@ -460,8 +460,6 @@ esac
     cmd.arg(root().join("scripts/build-cross.sh"))
         .args(args)
         .env("PATH", path)
-        // Git never climbs out of the temporary directory's parent.
-        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
         .env("FAKE_DOCKER_LOG", &log);
     for (k, v) in env {
         cmd.env(k, v);
@@ -10489,6 +10487,24 @@ fn the_mingw_checker_checks_the_msvc_runtime_when_there_is_one() {
         out.contains("debug/cirka_rt.lib: the same bytes as the release runtime"),
         "{out}"
     );
+    // A runtime made of import objects (`0x0000 0xFFFF` with version 0 or 1,
+    // a short import object or an anonymous object) is no runtime; version 2
+    // is the big-object header.
+    for (version, what) in [(0u8, "a short import object"), (1, "an anonymous object")] {
+        let mut imp = release.clone();
+        let mut obj = vec![0u8, 0, 0xff, 0xff, version, 0, 0x64, 0x86];
+        obj.resize(40, 0);
+        imp.extend(ar_member("imp.o/", &obj));
+        std::fs::write(base.join("debug/cirka_rt.lib"), &imp).unwrap();
+        let (code, out) = check("windows-mingw", &d, &["--list", list]);
+        assert_eq!(code, 1, "{what}: {out}");
+        assert!(
+            out.contains(&format!(
+                "debug: member 'imp.o/' is {what} (version {version})"
+            )),
+            "{what}: {out}"
+        );
+    }
     // A missing file.
     std::fs::remove_file(base.join("debug/cirka_rt.lib")).unwrap();
     let (code, out) = check("windows-mingw", &d, &["--list", list]);
@@ -12784,6 +12800,11 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         "msvc runtime good pair (regular and big-object headers)",
         "msvc runtime as a GNU/ELF archive",
         "msvc runtime identical files",
+        "msvc debug runtime made of import objects",
+        "linux fails closed on {label}",
+        "a Name index line",
+        "\"GLIBC_2.17a\"",
+        "GLIBCXX_3.4.30 with a fourth number",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
@@ -12791,7 +12812,10 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
     assert!(script.contains("dist-scan.py"));
     assert!(script.contains("readelf.needs(path)"));
     assert!(script.contains("ds.elf_shape_problem(data)"));
-    assert!(!script.contains("Version needs section"));
+    // No copy of the reader: the version needs are parsed in dist-scan.py
+    // (the self-test's fake readelf output does name the section).
+    assert!(!script.contains("class Readelf"));
+    assert!(!script.contains("def needs("));
     let r = Command::new("python3")
         .args(["-I", "-B"])
         .arg(root().join("scripts/check-cross-artifacts.py"))
@@ -13559,6 +13583,24 @@ fn dist_products_refuses_empty_and_overlapping_from_and_out() {
         assert!(stderr.contains("is empty"), "{args:?}: {stderr}");
         assert!(!out.exists(), "{args:?} wrote {}", out.display());
     }
+    // The root directory of the file system, as either (nothing is read from or
+    // written into it): exit 2, whatever the spelling.
+    for args in [
+        vec!["--os", "linux", "--from", c, "--out", "/"],
+        vec!["--os", "linux", "--from", c, "--out=/"],
+        vec!["--os", "linux", "--from", c, "--out", "/tmp/.."],
+        vec!["--os", "linux", "--from", "/", "--out", o],
+        vec!["--os", "linux", "--from=/", "--out", o],
+        vec!["--os", "linux", "--out", "/"],
+    ] {
+        let (code, _, stderr) = dist_products(&repo, &args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("is the root directory of the file system"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!out.exists(), "{args:?} wrote {}", out.display());
+    }
     let link = tmp.join("link-to-cross");
     std::os::unix::fs::symlink(&cross, &link).unwrap();
     let dotdot = format!("{c}/linux/..");
@@ -13729,6 +13771,28 @@ fn dist_products_checks_the_commit_of_from_outputs() {
         assert!(stdout.contains(&head), "{what}: {stdout}");
         assert!(out.join("macos/SHA256SUMS").is_file(), "{what}");
     }
+    // A commit.txt that is no hash (7 to 40 lowercase hex digits after the white
+    // space around it is trimmed) is refused, though it would be a prefix of HEAD
+    // once the white space inside it is dropped or when it is one character long.
+    let one_char = head[..1].to_string();
+    let inner_space = format!("{} {}", &short[..3], &short[3..]);
+    for (what, text) in [
+        ("a 1-character commit", one_char),
+        ("an inner space", inner_space),
+    ] {
+        std::fs::write(&mac, format!("{text}\n")).unwrap();
+        let _ = std::fs::remove_dir_all(&out);
+        let (code, _, stderr) = dist_products(&repo, &base);
+        assert_eq!(code, 1, "{what}: {stderr}");
+        assert!(stderr.contains("is not a commit hash"), "{what}: {stderr}");
+        assert!(!out.exists(), "{what} wrote {}", out.display());
+        let (code, _, stderr) = dist_products(&repo, &allowed);
+        assert_eq!(code, 0, "{what} with the flag: {stderr}");
+    }
+    // White space around a good hash is ignored.
+    std::fs::write(&mac, format!("  {short}  \n\n")).unwrap();
+    let (code, _, stderr) = dist_products(&repo, &base);
+    assert_eq!(code, 0, "white space around the hash: {stderr}");
     // The script of the release never passes the flag: ci.yml's trials may.
     assert!(
         !read(".github/workflows/release.yml").contains("allow-commit-mismatch"),
