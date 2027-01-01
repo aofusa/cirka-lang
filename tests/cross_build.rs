@@ -230,6 +230,24 @@ fn the_macos_build_is_universal2() {
     // the two binaries by the order they were built (BUG-0203).
     assert!(text.contains("for p in cirka achc; do"));
     assert!(!text.contains("-p cirka -p achc"));
+    // The shipped `cirka` is built without debug info (FEAT-0347 R5b2), and
+    // `achc` is not given the variable: the one line outside comments that
+    // names it sets it in the `cirka` branch only, and the build takes it
+    // through `env $strip`.
+    let sets: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains("CARGO_PROFILE_RELEASE_STRIP"))
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            "if [ \"$p\" = cirka ]; then strip=CARGO_PROFILE_RELEASE_STRIP=debuginfo; else strip=; fi; \\"
+        ]
+    );
+    assert!(text.contains(
+        "env $strip cargo zigbuild --release --locked --target universal2-apple-darwin -p \"$p\""
+    ));
 }
 
 /// The macOS runtime stage builds the four archives (two architectures,
@@ -2277,6 +2295,211 @@ fn put32_be(v: &mut [u8], off: usize, x: u32) {
     v[off..off + 4].copy_from_slice(&x.to_be_bytes());
 }
 
+/// SHA-256 of `data` (FIPS 180-4): the hash of the pages of the Mach-O
+/// fixtures' code signatures ([`sign_slice`]).
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    // The message, a 1 bit, zeros up to 56 bytes past a multiple of 64, and
+    // its length in bits (big-endian).
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes(word.try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for (k, wi) in K.iter().zip(w.iter()) {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(*k)
+                .wrapping_add(*wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
+}
+
+/// Where a Mach-O fixture's slice of 0x1000 bytes keeps its code signature
+/// ([`sign_slice`]): after the string table (which ends before it), so the
+/// signed range is one partial page.
+const SIG_AT: usize = 0xF00;
+
+/// The offset, from the slice's start, of the LC_CODE_SIGNATURE command of
+/// the 64-bit Mach-O slice `v[at..at + len]`; None when it has none, or when
+/// its header or load commands do not hold together (the fixtures of broken
+/// files).
+fn signature_command(v: &[u8], at: usize, len: usize) -> Option<usize> {
+    let word = |off: usize| {
+        v.get(at + off..at + off + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    };
+    if len < 32 || word(0)? != 0xFEED_FACF {
+        return None;
+    }
+    let end = 32 + word(20)?;
+    if end > len {
+        return None;
+    }
+    let mut pos = 32;
+    for _ in 0..word(16)?.min(4096) {
+        let (cmd, size) = (word(pos)?, word(pos + 4)?);
+        if pos + 8 > end || size < 8 || pos + size > end {
+            return None;
+        }
+        if cmd == 0x1D {
+            return (size >= 16).then_some(pos);
+        }
+        pos += size;
+    }
+    None
+}
+
+/// Signs the 64-bit Mach-O slice `v[at..at + len]` ad hoc, as ld64 does
+/// (FEAT-0347, R5b2; the checker compares every page of a signed slice with
+/// its hash): its LC_CODE_SIGNATURE gets the signature's place `sig_at` (from
+/// the slice's start) and size, and at `sig_at` goes a SuperBlob with one
+/// CodeDirectory (version 0x20400, ad hoc and linker-signed, SHA-256, 4096-byte
+/// pages) whose slots hash the pages before `sig_at`, the last one partial.
+/// Returns the signature's size; 0, and the slice is left as it is, when it
+/// has no such command ([`signature_command`]) or no room for it.
+fn sign_slice(v: &mut [u8], at: usize, len: usize, sig_at: usize) -> usize {
+    const PAGE: usize = 4096;
+    const IDENT: &[u8] = b"cirka\0\0\0";
+    let Some(cmd) = signature_command(v, at, len) else {
+        return 0;
+    };
+    let pages = sig_at.div_ceil(PAGE);
+    let hash_off = 88 + IDENT.len();
+    let cd_len = hash_off + 32 * pages;
+    let total = 12 + 8 + cd_len;
+    if cmd + 16 > sig_at || sig_at + total > len {
+        return 0;
+    }
+    put32(v, at + cmd + 8, sig_at as u32);
+    put32(v, at + cmd + 12, total as u32);
+    let mut sig: Vec<u8> = Vec::with_capacity(total);
+    // The SuperBlob: magic, length, one blob, the CodeDirectory (type 0) at 20.
+    for word in [0xFADE_0CC0u32, total as u32, 1, 0, 20] {
+        sig.extend(word.to_be_bytes());
+    }
+    // magic, length, version, flags, hashOffset, identOffset, nSpecialSlots,
+    // nCodeSlots, codeLimit; hashSize, hashType, platform, log2 of the page
+    // size; zeros up to execSegFlags (1: the main binary), the identifier.
+    let words = [
+        0xFADE_0C02u32,
+        cd_len as u32,
+        0x20400,
+        0x20002,
+        hash_off as u32,
+        88,
+        0,
+        pages as u32,
+        sig_at as u32,
+    ];
+    for word in words {
+        sig.extend(word.to_be_bytes());
+    }
+    sig.extend([32u8, 2, 0, 12]);
+    sig.extend([0u8; 40]);
+    sig.extend(1u64.to_be_bytes());
+    sig.extend(IDENT);
+    for i in 0..pages {
+        sig.extend(sha256(&v[at + i * PAGE..at + ((i + 1) * PAGE).min(sig_at)]));
+    }
+    assert_eq!(sig.len(), total, "the signature's layout");
+    v[at + sig_at..at + sig_at + total].copy_from_slice(&sig);
+    total
+}
+
+/// `data` with each slice of its fat or thin 64-bit Mach-O file that has an
+/// LC_CODE_SIGNATURE signed at [`SIG_AT`] ([`sign_slice`]): the fixtures are
+/// linked files, which ld64 signs last. Other files, and slices that do not
+/// hold together, are left as they are.
+fn signed(data: &[u8]) -> Vec<u8> {
+    let be32 = |off: usize| {
+        data.get(off..off + 4)
+            .map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize)
+    };
+    let be64 = |off: usize| {
+        data.get(off..off + 8)
+            .map(|b| u64::from_be_bytes(b.try_into().unwrap()) as usize)
+    };
+    let mut slices = Vec::new();
+    let magic = be32(0);
+    if magic == Some(0xCAFE_BABE) || magic == Some(0xCAFE_BABF) {
+        let wide = magic == Some(0xCAFE_BABF);
+        let size = if wide { 32 } else { 20 };
+        for i in 0..be32(4).unwrap_or(0).min(32) {
+            let e = 8 + size * i;
+            let entry = if wide {
+                be64(e + 8).zip(be64(e + 16))
+            } else {
+                be32(e + 8).zip(be32(e + 12))
+            };
+            if let Some((off, len)) = entry
+                && off.checked_add(len).is_some_and(|end| end <= data.len())
+            {
+                slices.push((off, len));
+            }
+        }
+    } else {
+        slices.push((0, data.len()));
+    }
+    let mut v = data.to_vec();
+    for (at, len) in slices {
+        sign_slice(&mut v, at, len, SIG_AT);
+    }
+    v
+}
+
 /// A PE32+ file with only the headers and an import table that names
 /// `dlls`.
 fn pe(machine: u16, subsystem: u16, dlls: &[&str]) -> Vec<u8> {
@@ -2461,8 +2684,8 @@ impl Imports {
         }
         let strings = self.strings();
         assert!(
-            STRTAB_AT + strings.len() <= 0x1000,
-            "the strings fit the area"
+            STRTAB_AT + strings.len() <= SIG_AT,
+            "the strings end before the signature"
         );
         assert!(
             SYMTAB_AT + 16 * self.symbols.len() <= STRTAB_AT,
@@ -2495,7 +2718,7 @@ const STRTAB_AT: usize = 0x800;
 /// and importing `imports`. The load commands are the minimum macOS, the
 /// signature, the dylibs, the symbol tables, in that order. An arm64 slice
 /// has an `LC_CODE_SIGNATURE` load command when `signed` (the other slices
-/// never do: x86_64 needs none).
+/// never do: x86_64 needs none); [`write_all`] fills in its signature.
 fn macho_imports(
     cpus: &[u32],
     fat: bool,
@@ -2680,9 +2903,13 @@ fn check_with_commit(os: &str, dir: &Path, extra: &[&str]) -> (i32, String) {
     )
 }
 
+/// Writes `files` into `dir`, each Mach-O executable signed as ld64 signs it
+/// ([`signed`]: a fixture changed after it was made is signed again, as a
+/// file linked again would be). A test of a signature that does not match
+/// writes its file itself.
 fn write_all(dir: &Path, files: &[(&str, Vec<u8>)]) {
     for (name, data) in files {
-        std::fs::write(dir.join(name), data).unwrap();
+        std::fs::write(dir.join(name), signed(data)).unwrap();
     }
 }
 
@@ -2988,6 +3215,300 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
         assert_eq!(code, 1, "{why}: {out}");
         assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
     }
+}
+
+/// The shipped `cirka` carries no debug information in any slice
+/// (FEAT-0347, R5b2): the macOS `cirka` is built with `strip=debuginfo`, and
+/// the check guards that the strip took effect, against a debug map (nlist
+/// entries with an N_STAB bit in `n_type`), a `__DWARF` segment and a
+/// `__debug_` section. The measurement of
+/// every slice is printed, on the `ok` line and on the `FAIL` line; `achc` is
+/// not held to it (the self-test builds the other two shapes).
+#[test]
+fn the_checker_refuses_debug_info_in_the_macos_cirka() {
+    let d = fresh("macho-debug");
+    let both = [CPU_X86_64, CPU_ARM64];
+    let achc = macho_of("achc", &both, true, 2, true);
+    // The debug map of a slice of the fat fixture (the slices start at
+    // 0x1000 and 0x2000): the first `n` symbols become N_FUN (0x24).
+    let with_debug_map = |mut v: Vec<u8>, slice_at: usize, n: usize| {
+        for k in 0..n {
+            v[slice_at + SYMTAB_AT + 16 * k + 4] = 0x24;
+        }
+        v
+    };
+    // A clean one passes, and says so for each slice.
+    let clean = macho_of("cirka", &both, true, 2, true);
+    write_all(&d, &[("cirka", clean.clone()), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("; debug info: x86_64: no debug info; arm64: no debug info"),
+        "{out}"
+    );
+    // A debug map in the second slice only fails, naming that slice, and the
+    // measurement of both slices is printed.
+    let dirty = with_debug_map(clean.clone(), 0x2000, 3);
+    write_all(&d, &[("cirka", dirty), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("FAIL")
+            && out.contains("cirka: the arm64 slice has debug information (3 debug-map symbols)"),
+        "{out}"
+    );
+    assert!(!out.contains("the x86_64 slice has debug"), "{out}");
+    assert!(
+        out.contains("[measured: x86_64: no debug info; arm64: 3 debug-map symbols]"),
+        "{out}"
+    );
+    // Both slices dirty: both are named, in one message.
+    let dirty = with_debug_map(with_debug_map(clean.clone(), 0x1000, 1), 0x2000, 2);
+    write_all(&d, &[("cirka", dirty), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the x86_64 slice has debug information (1 debug-map symbol)")
+            && out.contains("the arm64 slice has debug information (2 debug-map symbols)"),
+        "{out}"
+    );
+    // `achc` with the debug map passes: only `cirka` is held to it.
+    write_all(
+        &d,
+        &[("cirka", clean), ("achc", with_debug_map(achc, 0x2000, 3))],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    let line = out.lines().find(|l| l.contains("achc:")).unwrap();
+    assert!(!line.contains("debug info"), "{out}");
+    // A thin file is measured too.
+    let thin = macho_of("cirka", &[CPU_ARM64], false, 2, true);
+    write_all(
+        &d,
+        &[
+            ("cirka", thin.clone()),
+            ("achc", macho_of("achc", &[CPU_ARM64], false, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("; debug info: arm64: no debug info"), "{out}");
+    write_all(&d, &[("cirka", with_debug_map(thin.clone(), 0, 3))]);
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("the arm64 slice has debug information (3 debug-map symbols)"),
+        "{out}"
+    );
+    // A symbol table that runs past its slice fails as malformed, not
+    // silently: LC_SYMTAB (command 2, 24 bytes) says 10000 symbols.
+    let mut cut = thin;
+    let at = cut
+        .windows(8)
+        .position(|w| w == [2, 0, 0, 0, 24, 0, 0, 0])
+        .unwrap();
+    cut[at + 12..at + 16].copy_from_slice(&10000u32.to_le_bytes());
+    write_all(&d, &[("cirka", cut)]);
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("cirka: the arm64 slice has a symbol table that ends after the slice"),
+        "{out}"
+    );
+}
+
+/// Every signed slice's code signature matches its pages (FEAT-0347, R5b2):
+/// the macOS `cirka` is built with `strip=debuginfo`, and a strip that
+/// rewrote the file after ld64 signed it would leave pages whose hashes are
+/// not the CodeDirectory's, which arm64 macOS kills on the first page fault.
+/// Signed fixtures pass with the measurement on the `ok` line; a byte changed
+/// after signing fails, naming the slice, the pages that differ and the hash,
+/// in `cirka`, `achc` and SDL3's library alike. The self-test builds real
+/// signatures (SHA-1 with a SHA-256 alternate, the partial last page, the
+/// requirements slot) and the malformed ones, and passes.
+#[test]
+fn the_checker_compares_the_code_signature_with_the_pages() {
+    let d = fresh("macho-signature");
+    let both = [CPU_X86_64, CPU_ARM64];
+    let cirka = signed(&macho_of("cirka", &both, true, 2, true));
+    let achc = signed(&macho_of("achc", &both, true, 2, true));
+    write_all(&d, &[("cirka", cirka.clone()), ("achc", achc.clone())]);
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    let measured =
+        "3 imports from libSystem; arm64 signature: SHA-256, 4096-byte pages, 1 page matches";
+    assert!(
+        out.lines()
+            .filter(|l| l.starts_with("ok") && l.contains(measured))
+            .count()
+            == 2,
+        "{out}"
+    );
+    // One byte of the arm64 slice (the second, at 0x2000) changed after the
+    // signature, between the usage text and the symbol table; the file is
+    // written as it is, not signed again.
+    let differ = "the arm64 slice's code signature does not match its contents: \
+                  1 of 1 pages differ, the first at 0x0 (SHA-256)";
+    for name in ["cirka", "achc"] {
+        let mut tampered = if name == "cirka" {
+            cirka.clone()
+        } else {
+            achc.clone()
+        };
+        tampered[0x2000 + USAGE_AT + 0x100] ^= 1;
+        write_all(&d, &[("cirka", cirka.clone()), ("achc", achc.clone())]);
+        std::fs::write(d.join(name), &tampered).unwrap();
+        let (code, out) = check("macos", &d, &[]);
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(
+            out.contains(&format!("FAIL {}: {differ}", d.join(name).display())),
+            "{name}: {out}"
+        );
+        assert!(!out.contains("Traceback"), "{name}: {out}");
+    }
+    // A thin file: its one page is partial (the signature begins at SIG_AT).
+    let thin = signed(&macho_of("cirka", &[CPU_ARM64], false, 2, true));
+    let mut tampered = thin.clone();
+    tampered[SIG_AT - 1] ^= 0x80;
+    std::fs::write(d.join("cirka"), &tampered).unwrap();
+    write_all(
+        &d,
+        &[("achc", macho_of("achc", &[CPU_ARM64], false, 2, true))],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(differ), "{out}");
+    // SDL3's library: the arm64 slice's reserved header word changed after
+    // the signature.
+    let sdl3 = d.join("sdl3");
+    write_sdl3(&sdl3);
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("; arm64 signature: SHA-256, 4096-byte pages, 1 page matches"),
+        "{out}"
+    );
+    let mut arm64 = dylib_slice(CPU_ARM64, SDL3_INSTALL_NAME, true, 6);
+    put32(&mut arm64, 28, 1);
+    let bad = fat_of(&[
+        (
+            CPU_X86_64,
+            dylib_slice_min(
+                CPU_X86_64,
+                SDL3_INSTALL_NAME,
+                false,
+                6,
+                MinOs::VersionMin(OS_10_13),
+            ),
+        ),
+        (CPU_ARM64, arm64),
+    ]);
+    std::fs::write(sdl3.join("SDL3.framework/Versions/A/SDL3"), &bad).unwrap();
+    std::fs::write(sdl3.join("libSDL3.dylib"), &bad).unwrap();
+    let (code, out) = check("sdl3", &sdl3, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains(differ), "{out}");
+    // The signed range covers the slice (fix round 4). The review's forgery,
+    // in the fixtures' shape (no segment): a valid signature placed early,
+    // at 0x300 (after the usage text, before the symbol table), signs the
+    // one page before it, and the tables after it are signed by nothing. The
+    // file is written as it is.
+    let mut early = macho_of("cirka", &[CPU_ARM64], false, 2, true);
+    let len = early.len();
+    let size = sign_slice(&mut early, 0, len, 0x300);
+    assert!(size > 0, "the early signature fits before the symbol table");
+    write_all(
+        &d,
+        &[("achc", macho_of("achc", &[CPU_ARM64], false, 2, true))],
+    );
+    std::fs::write(d.join("cirka"), &early).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    let cut_short = format!(
+        "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x1000 with ",
+        0x300 + size
+    );
+    assert!(out.contains(&cut_short), "{out}");
+    assert!(!out.contains("Traceback"), "{out}");
+    // Junk after a real signature: 4096 bytes after a thin file (its
+    // signature ends at SIG_AT + 0x94), and one byte at the end of the
+    // arm64 slice of a fat file.
+    let mut junk = thin.clone();
+    junk.extend(std::iter::repeat_n(0xABu8, 4096));
+    std::fs::write(d.join("cirka"), &junk).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x2000 \
+             with 4096 non-zero bytes (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
+    let mut junk = cirka.clone();
+    junk[0x2FFF] = 1;
+    write_all(&d, &[("achc", achc.clone())]);
+    std::fs::write(d.join("cirka"), &junk).unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature ends at {:#x}, but the slice goes on to 0x1000 \
+             with 1 non-zero byte (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
+    // The self-test's cases.
+    let script = read("scripts/check-cross-artifacts.py");
+    for want in [
+        "macos signature: a good thin arm64 executable",
+        "macos signature: a good fat file, x86_64 unsigned",
+        "macos signature: a SHA-1 directory with a SHA-256 alternate",
+        "macos signature: the SHA-256 alternate tampered",
+        "macos signature: a byte changed in a middle page",
+        "macos signature: a byte changed in the last partial page",
+        "macos signature: codeLimit is not dataoff",
+        "macos signature: a wrong nCodeSlots",
+        "macos signature: an unknown hashType",
+        "macos signature: a hashSize that does not fit",
+        "macos signature: a bad SuperBlob magic",
+        "macos signature: a huge count",
+        "macos signature: an index entry outside",
+        "macos signature: a CodeDirectory longer than the SuperBlob",
+        "macos signature: no CodeDirectory",
+        "macos signature: a requirements slot that does not match",
+        "macos signature: a signature that ends after the slice",
+        "macos signature: a signed SDL3 library, measured",
+        "macos signature: a tampered SDL3 library",
+        "macos signature: a tampered MoltenVK",
+        "macos signature: the measurement on the ok line",
+        "macos signature: the fakes end __LINKEDIT with the signature, at the end of the slice",
+        "macos signature: the signature in the middle of __TEXT, later code tampered",
+        "macos signature: junk after the signature",
+        "macos signature: a zero tail after the signature, no segment",
+        "macos signature: junk after the signature, no segment",
+        "macos signature: a segment that ends past dataoff",
+        "macos signature: __LINKEDIT not ending at the end of the signature",
+        "macos signature: segments but no __LINKEDIT",
+        "macos signature: dataoff inside the load commands",
+        "macos signature: a v0x20400 directory whose hash slots overlap the execSeg fields",
+        "macos signature: an unknown newer version",
+        "macos signature: a non-zero preEncryptOffset",
+        "macos signature: a blob present whose slot is not listed",
+        "macos signature: overlapping fat entries",
+        "macos signature: overlapping fat entries of a dylib",
+    ] {
+        assert!(script.contains(want), "the self-test lacks {want:?}");
+    }
+    let r = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(root().join("scripts/check-cross-artifacts.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
 }
 
 /// The imports of `cirka` and `achc` (BUG-0349): every slice loads only
@@ -3371,7 +3892,8 @@ fn the_checker_reads_the_macos_runtime_archives() {
 const SDL3_INSTALL_NAME: &str = "@rpath/SDL3.framework/Versions/A/SDL3";
 
 /// A 64-bit Mach-O dynamic library slice for `cpu`: LC_ID_DYLIB with
-/// `ident`, a minimum macOS of 11.0 and, when `signed`, LC_CODE_SIGNATURE.
+/// `ident`, a minimum macOS of 11.0 and, when `signed`, LC_CODE_SIGNATURE
+/// with an ad hoc signature after the commands ([`sign_slice`]).
 fn dylib_slice(cpu: u32, ident: &str, signed: bool, ftype: u32) -> Vec<u8> {
     dylib_slice_min(cpu, ident, signed, ftype, MinOs::Build(OS_11))
 }
@@ -3406,6 +3928,14 @@ fn dylib_slice_min(cpu: u32, ident: &str, signed: bool, ftype: u32, min: MinOs) 
     put32(&mut v, 16, ncmds);
     put32(&mut v, 20, cmds.len() as u32);
     v.extend_from_slice(&cmds);
+    if signed {
+        let sig_at = v.len().next_multiple_of(16);
+        v.resize(sig_at + 0x100, 0);
+        let len = v.len();
+        let size = sign_slice(&mut v, 0, len, sig_at);
+        assert!(size > 0, "the dylib is signed");
+        v.truncate(sig_at + size);
+    }
     v
 }
 
@@ -12025,8 +12555,25 @@ fn build_cross_goes_on_without_a_commit_when_git_fails() {
 #[test]
 fn the_checker_finds_the_commit_in_achc() {
     let commit = "a1f231c";
+    // A Mach-O achc holds the commit in its data, before the code signature
+    // (the checker holds the bytes after a signature to zeros): it goes after
+    // the usage text of each slice, and `write_all` signs the file again. A
+    // PE file takes it at its end.
     let with = |mut v: Vec<u8>| {
-        v.extend_from_slice(format!("\0aCHC \0{commit}\0").as_bytes());
+        let mark = format!("\0aCHC \0{commit}\0").into_bytes();
+        let usage = usage_of("achc");
+        let places: Vec<usize> = v
+            .windows(usage.len())
+            .enumerate()
+            .filter(|(_, w)| *w == usage)
+            .map(|(i, _)| i + 0x80)
+            .collect();
+        if places.is_empty() {
+            v.extend_from_slice(&mark);
+        }
+        for at in places {
+            v[at..at + mark.len()].copy_from_slice(&mark);
+        }
         v
     };
     let line = format!("achc holds the commit {commit}");
@@ -12851,6 +13398,12 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         "linux exe with a loaded .debug_gdb_scripts passes",
         "linux exe with an unloaded .debug_info",
         "linux exe with an unloaded .zdebug_info",
+        "macos debug: a clean universal binary passes",
+        "macos debug: a slice with N_STAB entries fails",
+        "macos debug: a __DWARF segment fails",
+        "macos debug: a __debug_info section in __TEXT fails",
+        "macos debug: only the second slice dirty, named",
+        "macos debug: a truncated symbol table fails as malformed",
         "linux one archive under all four names",
         "linux exe at the CXXABI_1.3.13 ceiling",
         "linux CXXABI versions compare by number",
