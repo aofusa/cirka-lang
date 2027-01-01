@@ -30,6 +30,61 @@ pub fn cli_bins() -> &'static (PathBuf, PathBuf) {
     })
 }
 
+/// Writes `text` to `path` as an executable file with the permission bits
+/// `mode` (0o755, 0o700), so that the file can be started at once (BUG-0355).
+///
+/// A test that writes a script with `std::fs::write` holds it open for
+/// writing for a moment; a child that another thread of the test process
+/// forks in that moment keeps a copy of the descriptor until it execs, and
+/// while any copy is open Linux refuses to start the file (ETXTBSY, errno
+/// 26). So this process never opens `path`: it gives the text to the
+/// standard input of a child `sh`, which writes it to a temporary name next
+/// to `path`, sets the mode and renames it onto `path`. The file is complete
+/// and closed everywhere when it gets its name. The function returns after
+/// the child has ended, and panics, with the path and the child's standard
+/// error, if the child fails.
+pub fn write_executable(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u32) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    // `$1` is the path, `$2` the mode in octal; `$$` (the shell's pid) makes
+    // the temporary name unique. The trap removes the temporary file if a
+    // step fails; after the rename there is nothing left to remove.
+    const SCRIPT: &str = r#"set -e
+t="$1.tmp.$$"
+trap 'rm -f -- "$t"' EXIT
+cat > "$t"
+chmod -- "$2" "$t"
+mv -f -- "$t" "$1""#;
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(SCRIPT)
+        .arg("sh")
+        .arg(path)
+        .arg(format!("{mode:o}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("write_executable {}: cannot start sh: {e}", path.display()));
+    let mut stdin = child.stdin.take().expect("piped standard input");
+    let wrote = stdin.write_all(text.as_ref());
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .unwrap_or_else(|e| panic!("write_executable {}: waiting for sh: {e}", path.display()));
+    if !out.status.success() {
+        panic!(
+            "write_executable {}: sh failed ({}): {}",
+            path.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        );
+    }
+    if let Err(e) = wrote {
+        panic!("write_executable {}: writing the text: {e}", path.display());
+    }
+}
+
 /// The flag `--syntax=<name>` that the header `-- syntax: <name>` of the
 /// CirkaLang source at `path` asks for, if it has one (FEAT-0307). `cirka`
 /// reads no headers: a test that passes a source to it passes this flag
