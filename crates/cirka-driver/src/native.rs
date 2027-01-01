@@ -637,10 +637,13 @@ pub struct MingwLink {
 /// 3. link, with `--no-default-config` and [`MINGW_CONFIG_ARGS`] (the
 ///    configuration file's part, named here), the sysroot, `-lmingwex -lucrt`
 ///    before the runtime (the program's math functions are the C library's,
-///    BUG-0028), the system libraries of the runtime, the FFI arguments, the
-///    shim after all libraries (its symbols are weak and fill what no library
-///    defines), `--gc-sections` and the console subsystem. None of the msvc
-///    form's `/libpath:`, `/nodefaultlib:` or `-llib*` arguments.
+///    BUG-0028), the system libraries of the runtime,
+///    `-Wl,--disable-runtime-pseudo-reloc` ([`MINGW_NO_PSEUDO_RELOC`], before
+///    the FFI arguments so that a user's `-Wl,--enable-runtime-pseudo-reloc`
+///    wins), the FFI arguments, the shim after all libraries (its symbols are
+///    weak and fill what no library defines), `--gc-sections` and the console
+///    subsystem. None of the msvc form's `/libpath:`, `/nodefaultlib:` or
+///    `-llib*` arguments.
 pub fn mingw_link_commands(
     clang: &str,
     ll: &Path,
@@ -683,6 +686,7 @@ pub fn mingw_link_commands(
     link.extend(MINGW_C_LIBS.iter().map(|s| s.to_string()));
     link.push(display(rt));
     link.extend(WINDOWS_SYSTEM_LIBS.iter().map(|s| s.to_string()));
+    link.push(MINGW_NO_PSEUDO_RELOC.to_string());
     link.extend(windows_ffi_args(&opts.link_args));
     link.push(display(&shim_o));
     link.extend(MINGW_LINKER_ARGS.iter().map(|s| s.to_string()));
@@ -701,6 +705,19 @@ pub fn mingw_link_commands(
 /// compiler-builtins, so that the program's calls are the C library's
 /// (BUG-0028).
 const MINGW_C_LIBS: [&str; 2] = ["-lmingwex", "-lucrt"];
+
+/// The option that makes lld refuse the pseudo relocations that an
+/// automatic dllimport needs (BUG-0352, ADR-429): each is a link error,
+/// "automatic dllimport of Y in X requires pseudo relocations" (the help
+/// line of [`pseudo_reloc_help`] follows it). It comes before the FFI
+/// arguments, so that a `-Wl,--enable-runtime-pseudo-reloc` among them comes
+/// later and wins: lld's MinGW driver reads the pair with
+/// `args.hasFlag(OPT_enable_runtime_pseudo_reloc, OPT_disable_runtime_pseudo_reloc, true)`
+/// (`lld/MinGW/Driver.cpp` 420-424, llvmorg-23.1.8), and `ArgList::hasFlag`
+/// takes the last of the two (its comment in
+/// `llvm/include/llvm/Option/ArgList.h`: "If both the option and its
+/// negation are present, the last one wins").
+const MINGW_NO_PSEUDO_RELOC: &str = "-Wl,--disable-runtime-pseudo-reloc";
 
 /// The linker options of the mingw form: GNU ld's `--gc-sections` (the msvc
 /// form's `/opt:ref`) and a console program.
@@ -722,9 +739,37 @@ pub fn mingw_sysroot(cfg: &Config) -> Result<&Path, String> {
     })
 }
 
+/// The help line that follows the error of a mingw link whose text has
+/// lld's "requires pseudo relocations" (BUG-0352, 23-distribution.md §4.5),
+/// and nothing else.
+pub fn pseudo_reloc_help(error: &str) -> Option<&'static str> {
+    error.contains("requires pseudo relocations").then_some(
+        "help: a C library calls a function that the UCRT exports only as data \
+         (like `lgamma` and `lgammaf`), or uses data of a DLL without \
+         `__declspec(dllimport)`; declare it with `__declspec(dllimport)`, or link a \
+         definition of it; a reference that is known to be safe (64 bits wide) can be \
+         allowed with `-Wl,--enable-runtime-pseudo-reloc` in the program's link arguments",
+    )
+}
+
+/// What a tool of the Windows link said on its standard error while it
+/// succeeded, as warnings: one per non-empty line, each naming the run
+/// (`run`, e.g. `mingw form, run 3 of 3, linking`) and the text of the line
+/// (BUG-0352). Linux and macOS do not report theirs.
+pub fn linker_said(run: &str, stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("the Windows link ({run}) said: {l}"))
+        .collect()
+}
+
 /// Links the IR file `ll` into the Windows executable `exe` in the mingw
 /// form ([`mingw_link_commands`]): three runs of the installation's clang
-/// in `work`. An error names the run that failed.
+/// in `work`. An error names the run that failed (and, for a pseudo
+/// relocation, adds [`pseudo_reloc_help`]); the Ok value is what the runs
+/// said ([`linker_said`]).
 fn link_mingw(
     cfg: &Config,
     ll: &Path,
@@ -732,24 +777,62 @@ fn link_mingw(
     rt: &Path,
     opts: &NativeOptions,
     exe: &Path,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let sysroot = mingw_sysroot(cfg)?;
     let cmds = mingw_link_commands(&cfg.clang, ll, work, rt, sysroot, opts, exe);
-    let step = |n: u8, what: &str, r: Result<(), String>| {
-        r.map_err(|e| format!("the mingw form of the Windows link, run {n} of 3 ({what}): {e}"))
+    let mut warnings = Vec::new();
+    let mut step = |n: u8, what: &str, r: Result<String, String>| -> Result<(), String> {
+        let said = r.map_err(|e| {
+            let mut msg = format!("the mingw form of the Windows link, run {n} of 3 ({what}): {e}");
+            if let Some(help) = pseudo_reloc_help(&e) {
+                msg.push('\n');
+                msg.push_str(help);
+            }
+            msg
+        })?;
+        warnings.extend(linker_said(
+            &format!("mingw form, run {n} of 3, {what}"),
+            &said,
+        ));
+        Ok(())
     };
     let run = |args: &[String]| {
         let mut cmd = Command::new(&cfg.clang);
         cmd.args(args);
-        run_tool(cmd, &cfg.clang)
+        run_tool_said(cmd, &cfg.clang)
     };
     step(1, "compiling the program", run(&cmds.compile))?;
     let shim_s = work.join("shim.s");
     let written = std::fs::write(&shim_s, MINGW_SHIM)
+        .map(|()| String::new())
         .map_err(|e| format!("cannot write {}: {e}", shim_s.display()));
     step(2, "assembling the shim", written)?;
     step(2, "assembling the shim", run(&cmds.shim))?;
-    step(3, "linking", run(&cmds.link))
+    step(3, "linking", run(&cmds.link))?;
+    Ok(warnings)
+}
+
+/// Links the IR file `ll` into the Windows executable `exe` in the msvc
+/// form ([`windows_link_args`]): one run of clang. The Ok value is what it
+/// said ([`linker_said`]).
+fn link_msvc(
+    cfg: &Config,
+    ll: &Path,
+    rt: &Path,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Result<Vec<String>, String> {
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args(windows_link_args(
+        &cfg.clang,
+        ll,
+        rt,
+        cfg.windows_sdk_dir.as_deref(),
+        opts,
+        exe,
+    ));
+    let said = run_tool_said(cmd, &cfg.clang)?;
+    Ok(linker_said("msvc form", &said))
 }
 
 /// Whether a macOS link adds `-fuse-ld=lld` (ADR-262, 23-distribution.md
@@ -857,14 +940,16 @@ pub fn cfg_link_args(
     args
 }
 
-/// Compiles LLVM IR text into an executable.
+/// Compiles LLVM IR text into an executable. The Ok value holds what the
+/// Windows link's tool said while it succeeded, one warning per line
+/// ([`linker_said`], BUG-0352); nothing for Linux and macOS.
 pub fn link_ir(
     cfg: &Config,
     ir: &str,
     work: &Path,
     exe: &Path,
     opts: &NativeOptions,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
@@ -876,16 +961,7 @@ pub fn link_ir(
         if cfg.windows_sdk_dir.is_none() {
             return link_mingw(cfg, &ll, work, &rt, opts, exe);
         }
-        let mut cmd = Command::new(&cfg.clang);
-        cmd.args(windows_link_args(
-            &cfg.clang,
-            &ll,
-            &rt,
-            cfg.windows_sdk_dir.as_deref(),
-            opts,
-            exe,
-        ));
-        return run_tool(cmd, &cfg.clang);
+        return link_msvc(cfg, &ll, &rt, opts, exe);
     }
     let out = Command::new(&cfg.clang)
         .args(cfg_link_args(cfg, &ll, &rt, opts, exe))
@@ -898,7 +974,7 @@ pub fn link_ir(
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// Verifies, generates code for and links a MIR program.
@@ -1142,7 +1218,13 @@ pub fn version_script(exports: &[String]) -> String {
 }
 
 /// Runs a tool and reports its standard error when it fails.
-fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
+fn run_tool(cmd: Command, tool: &str) -> Result<(), String> {
+    run_tool_said(cmd, tool).map(|_| ())
+}
+
+/// [`run_tool`] that also returns the standard error of a run that
+/// succeeded, for the links that show it (BUG-0352).
+fn run_tool_said(mut cmd: Command, tool: &str) -> Result<String, String> {
     let out = cmd
         .output()
         .map_err(|e| format!("cannot run {tool}: {e}"))?;
@@ -1152,7 +1234,7 @@ fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 /// Runs a tool and returns its standard output; reports its standard error
@@ -1512,10 +1594,11 @@ mod tests {
         PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, RuntimeKind, TSAN_RUSTFLAGS,
         apple_clang_args, check_clang_version, check_llvm_version, clang_major_version,
         clang_target_args, find_runtime, is_apple_clang_version, is_c_math_function, is_windows,
-        keep_global_args, kept_global_symbols, library_clang_args, llvm_opt_args, llvm_opt_level,
-        localize_args, mingw_link_commands, mingw_sysroot, relocatable_link_args, unix_link_args,
-        version_script, weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs,
-        windows_link_args, windows_runtime_path, workspace_root,
+        keep_global_args, kept_global_symbols, library_clang_args, link_mingw, link_msvc,
+        linker_said, llvm_opt_args, llvm_opt_level, localize_args, mingw_link_commands,
+        mingw_sysroot, pseudo_reloc_help, relocatable_link_args, unix_link_args, version_script,
+        weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs, windows_link_args,
+        windows_runtime_path, workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -1703,6 +1786,7 @@ mod tests {
                 "/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
                 "-lkernel32",
                 "-lbcrypt",
+                "-Wl,--disable-runtime-pseudo-reloc",
                 "-lz",
                 "-L/opt/z/lib",
                 "/b/shim.o",
@@ -1718,6 +1802,9 @@ mod tests {
         assert!(at("-lmingwex") < at("-lucrt"));
         assert!(at("-lucrt") < at("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"));
         assert!(at("-lbcrypt") < at("/b/shim.o"));
+        // lld refuses pseudo relocations, before the FFI arguments (BUG-0352).
+        assert!(at("-lbcrypt") < at("-Wl,--disable-runtime-pseudo-reloc"));
+        assert!(at("-Wl,--disable-runtime-pseudo-reloc") < at("-lz"));
         // Nothing of the msvc form's link, and no Linux flag.
         for a in cmds.link.iter() {
             for refused in ["/libpath:", "/nodefaultlib:", "/subsystem:", "/opt:"] {
@@ -1758,6 +1845,243 @@ mod tests {
             ("link", &cmds.link),
         ] {
             assert!(c.contains(&NO_DEFAULT_CONFIG.to_string()), "{name}");
+        }
+    }
+
+    /// What a Windows link's tool said becomes warnings: one per non-empty
+    /// line, trimmed, each naming the run (BUG-0352).
+    #[test]
+    fn the_linker_said_becomes_one_warning_per_line() {
+        assert_eq!(
+            linker_said(
+                "mingw form, run 3 of 3, linking",
+                "ld.lld: warning: too narrow\r\n\n   \n  >>> referenced by a.o  \n"
+            ),
+            [
+                "the Windows link (mingw form, run 3 of 3, linking) said: ld.lld: warning: too narrow",
+                "the Windows link (mingw form, run 3 of 3, linking) said: >>> referenced by a.o",
+            ]
+        );
+        assert!(linker_said("msvc form", "").is_empty());
+        assert!(linker_said("msvc form", "\n \t\n").is_empty());
+    }
+
+    /// The mingw form returns what each of its three runs said while it
+    /// succeeded, as warnings that name the run (a fake clang that prints two
+    /// lines, one of them indented, and a blank one to standard error and
+    /// exits 0); a failing run is the error, as before.
+    #[cfg(unix)]
+    #[test]
+    fn the_mingw_link_returns_what_its_runs_said() {
+        let (dir, clang) = stand_in_clang(
+            "mingw-said",
+            "echo run >> \"$0.count\"\n\
+             n=$(wc -l < \"$0.count\" | tr -d ' ')\n\
+             echo \"lld: warning: fake $n\" >&2\n\
+             echo >&2\n\
+             echo \"  second line $n  \" >&2\n",
+        );
+        let cfg = crate::Config {
+            clang: clang.to_str().unwrap().to_string(),
+            mingw_sysroot: Some(PathBuf::from("/nonexistent/sysroot")),
+            ..crate::Config::default()
+        };
+        let said = link_mingw(
+            &cfg,
+            Path::new("/nonexistent/out.ll"),
+            &dir,
+            Path::new("/nonexistent/cirka_rt.lib"),
+            &NativeOptions::default(),
+            Path::new("/nonexistent/a.exe"),
+        )
+        .unwrap();
+        // The counter of the fake is the number of the run: the write of
+        // shim.s is no run of clang.
+        let mut want = Vec::new();
+        for (n, what) in [
+            (1, "compiling the program"),
+            (2, "assembling the shim"),
+            (3, "linking"),
+        ] {
+            let said = format!("the Windows link (mingw form, run {n} of 3, {what}) said: ");
+            want.push(format!("{said}lld: warning: fake {n}"));
+            want.push(format!("{said}second line {n}"));
+        }
+        assert_eq!(said, want);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A run that fails is an error that names it; what the earlier runs
+        // said is not returned.
+        let (dir, clang) = stand_in_clang("mingw-failed", "echo 'lld: error: boom' >&2\nexit 1\n");
+        let cfg = crate::Config {
+            clang: clang.to_str().unwrap().to_string(),
+            ..cfg
+        };
+        let e = link_mingw(
+            &cfg,
+            Path::new("/nonexistent/out.ll"),
+            &dir,
+            Path::new("/nonexistent/cirka_rt.lib"),
+            &NativeOptions::default(),
+            Path::new("/nonexistent/a.exe"),
+        )
+        .unwrap_err();
+        assert!(
+            e.starts_with(
+                "the mingw form of the Windows link, run 1 of 3 (compiling the program): "
+            ),
+            "{e}"
+        );
+        assert!(e.contains("lld: error: boom"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The msvc form's one run does the same: its standard error of a
+    /// successful link is returned as warnings, and a failure is the error.
+    #[cfg(unix)]
+    #[test]
+    fn the_msvc_link_returns_what_it_said() {
+        let (dir, clang) = stand_in_clang(
+            "msvc-said",
+            "echo 'lld-link: warning: LNK4217: fake' >&2\necho >&2\necho 'second' >&2\n",
+        );
+        let cfg = crate::Config {
+            clang: clang.to_str().unwrap().to_string(),
+            windows_sdk_dir: Some(PathBuf::from("/nonexistent/xwin")),
+            ..crate::Config::default()
+        };
+        let link = |cfg: &crate::Config| {
+            link_msvc(
+                cfg,
+                Path::new("/nonexistent/out.ll"),
+                Path::new("/nonexistent/cirka_rt.lib"),
+                &NativeOptions::default(),
+                Path::new("/nonexistent/a.exe"),
+            )
+        };
+        assert_eq!(
+            link(&cfg).unwrap(),
+            [
+                "the Windows link (msvc form) said: lld-link: warning: LNK4217: fake",
+                "the Windows link (msvc form) said: second",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, clang) =
+            stand_in_clang("msvc-failed", "echo 'lld-link: error: boom' >&2\nexit 1\n");
+        let cfg = crate::Config {
+            clang: clang.to_str().unwrap().to_string(),
+            ..cfg
+        };
+        let e = link(&cfg).unwrap_err();
+        assert!(
+            e.contains("failed:") && e.contains("lld-link: error: boom"),
+            "{e}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A user's `-Wl,--enable-runtime-pseudo-reloc` among the FFI arguments
+    /// reaches the link unchanged and comes after the flag that refuses
+    /// pseudo relocations, so it wins (lld takes the last of the pair,
+    /// BUG-0352).
+    #[test]
+    fn a_user_can_allow_pseudo_relocations() {
+        let opts = NativeOptions {
+            link_args: vec![
+                "-Wl,/w/c.o".to_string(),
+                "-Wl,--enable-runtime-pseudo-reloc".to_string(),
+            ],
+            ..NativeOptions::default()
+        };
+        assert_eq!(
+            windows_ffi_args(&opts.link_args),
+            ["-Wl,/w/c.o", "-Wl,--enable-runtime-pseudo-reloc"]
+        );
+        let cmds = mingw_link_commands(
+            "/nonexistent/cirka-test-clang",
+            Path::new("/b/out.ll"),
+            Path::new("/b"),
+            Path::new("/rt/cirka_rt.lib"),
+            Path::new("/i/sysroot"),
+            &opts,
+            Path::new("/o/a.exe"),
+        );
+        let at = |a: &str| cmds.link.iter().position(|x| x == a).unwrap();
+        let refuse = "-Wl,--disable-runtime-pseudo-reloc";
+        assert_eq!(cmds.link.iter().filter(|a| *a == refuse).count(), 1);
+        assert!(at(refuse) < at("-Wl,/w/c.o"));
+        assert!(at(refuse) < at("-Wl,--enable-runtime-pseudo-reloc"));
+        // The last of the pair wins: the user's is the later one.
+        let last = cmds
+            .link
+            .iter()
+            .rposition(|a| a.ends_with("-runtime-pseudo-reloc"))
+            .unwrap();
+        assert_eq!(cmds.link[last], "-Wl,--enable-runtime-pseudo-reloc");
+    }
+
+    /// The help line follows the error of a link that lld refuses for a
+    /// pseudo relocation, and no other error (BUG-0352).
+    #[test]
+    fn the_pseudo_relocation_error_has_a_help_line() {
+        let lld = "ld.lld: error: automatic dllimport of lgamma in c.o requires pseudo relocations";
+        let help = pseudo_reloc_help(lld).unwrap();
+        assert!(help.starts_with("help: "), "{help}");
+        assert!(!help.contains('\n'), "{help}");
+        for want in [
+            "`lgamma` and `lgammaf`",
+            "without `__declspec(dllimport)`",
+            "declare it with `__declspec(dllimport)`",
+            "link a definition of it",
+            "`-Wl,--enable-runtime-pseudo-reloc`",
+        ] {
+            assert!(help.contains(want), "{want}");
+        }
+        for other in [
+            "ld.lld: error: undefined symbol: foo",
+            "ld.lld: warning: runtime pseudo relocation in c.o against symbol lgamma is too narrow",
+            "",
+        ] {
+            assert_eq!(pseudo_reloc_help(other), None, "{other}");
+        }
+    }
+
+    /// The error of the mingw link that has lld's text carries the help
+    /// line; another failure does not (a fake clang).
+    #[cfg(unix)]
+    #[test]
+    fn the_mingw_link_error_adds_the_help_line() {
+        let mut cases = Vec::new();
+        for (name, text, help) in [
+            (
+                "mingw-pseudo",
+                "ld.lld: error: automatic dllimport of lgamma in c.o requires pseudo relocations",
+                true,
+            ),
+            ("mingw-plain", "ld.lld: error: undefined symbol: foo", false),
+        ] {
+            let (dir, clang) = stand_in_clang(name, &format!("echo '{text}' >&2\nexit 1\n"));
+            let cfg = crate::Config {
+                clang: clang.to_str().unwrap().to_string(),
+                mingw_sysroot: Some(PathBuf::from("/nonexistent/sysroot")),
+                ..crate::Config::default()
+            };
+            let e = link_mingw(
+                &cfg,
+                Path::new("/nonexistent/out.ll"),
+                &dir,
+                Path::new("/nonexistent/cirka_rt.lib"),
+                &NativeOptions::default(),
+                Path::new("/nonexistent/a.exe"),
+            )
+            .unwrap_err();
+            cases.push((e, help));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        for (e, help) in cases {
+            assert!(e.contains(" of 3 (compiling the program): "), "{e}");
+            assert_eq!(e.contains("\nhelp: a C library calls"), help, "{e}");
         }
     }
 
