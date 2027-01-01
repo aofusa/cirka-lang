@@ -33,11 +33,11 @@
 
 ## 受け入れ条件
 
-- [ ] `plan` が、`cirkalang-v0.0.3`・`cirkalang-v0.1.1`・`cirkalang-v0.7.12` を通し、`cirkalang-v1.0.0`・`cirkalang-v0.0.x`・`cirkalang-v0.01.2`・版が `Cargo.toml` や `CHANGELOG.md` と違うタグを拒む (試験)
-- [ ] `plan` が、既存の Release より低い版では `latest` を動かさない、と判定する (試験: 既存の版の集合を与えて、高い版・低い版・同じ版で判定が変わる)
-- [ ] `release.yml` の権限が、全体で `contents: read`、`contents: write` は `publish-release` の 1 ジョブだけであり、`packages: write` を持つのは FEAT-0348 の公開のジョブだけである (試験が YAML を読んで確かめる)
-- [ ] `release.yml` の `uses:` がすべて 40 桁の SHA で固定され、`actions/checkout`・`actions/upload-artifact`・`actions/download-artifact` 以外がない (試験)
-- [ ] 公開の 2 つのジョブが `scan`・`test` に依存し、環境 `release` を指し、`push` のタグのときだけ動く。必須の承認者を前提にしない。`workflow_dispatch` は何も公開しない (試験)
+- [x] `plan` が、`cirkalang-v0.0.3`・`cirkalang-v0.1.1`・`cirkalang-v0.7.12` を通し、`cirkalang-v1.0.0`・`cirkalang-v0.0.x`・`cirkalang-v0.01.2`・版が `Cargo.toml` や `CHANGELOG.md` と違うタグを拒む (試験)
+- [x] `plan` が、既存の Release より低い版では `latest` を動かさない、と判定する (試験: 既存の版の集合を与えて、高い版・低い版・同じ版で判定が変わる)
+- [x] `release.yml` の権限が、全体で `contents: read`、`contents: write` は `publish-release` の 1 ジョブだけであり、`packages: write` を持つのは FEAT-0348 の公開のジョブだけである (試験が YAML を読んで確かめる)
+- [x] `release.yml` の `uses:` がすべて 40 桁の SHA で固定され、`actions/checkout`・`actions/upload-artifact`・`actions/download-artifact` 以外がない (試験)
+- [x] 公開の 2 つのジョブが `scan`・`test` に依存し、環境 `release` を指し、`push` のタグのときだけ動く。必須の承認者を前提にしない。`workflow_dispatch` は何も公開しない (試験)
 - [ ] 3 つのアーカイブが `cirka-<版>-<os>-<arch>.{tar.xz,zip}` (macOS は `macos-universal`) の名前と、23 §8.2・§8.3 の配置で作られ、各 `.sha256` と `SHA256SUMS` が `sha256sum -c` で通る (`workflow_dispatch` の実行と配置の試験)
 - [ ] 各アーカイブの `lib/cirkalang/` の直下のディレクトリの集合が `crates/cirka/src/lib.rs` の `lib_roots()` と等しい (試験。手で書いた一覧を使わない)
 - [ ] 各アーカイブが持つランタイムが 23 §8.3 の表のとおり (Linux は 4 つの triple、Windows は windows だけ、macOS は 2 つの macos だけ)
@@ -66,3 +66,9 @@
 - Windows は mingw-w64 (UCRT)。Microsoft の SDK も CRT も使わないので、配布のビルドに xwin はない。公開する `cirka.exe` は gnullvm で作る (D2)。
 - 「不明」(23 §14 の 1〜6) は、公開の前に所有者が確かめる。特に APSL 2.0 の義務 (4)・Open SDK の言明の確認 (3)・mingw-w64 の部品のライセンス (6) は、D4・D2 の結果とともに報告する。
 - 2026-12-31: FEAT-0351 (D2) の受け入れ条件「ランタイムと出力に Microsoft の CRT のオブジェクトがない (試験)」を、ここに移した。受け入れ条件「`dist-scan.py` が、…Microsoft の CRT のオブジェクトを含む `.lib`…を拒み」の試験と、実際の 3 つのアーカイブでの 23 §10.5 の (d) で満たす。利用者のリンクが読むのはアーカイブのファイルと利用者自身の FFI のファイルだけなので、出力の分も覆う。また、BUG-0352 (mingw の形のリンクで lld の警告が利用者に見えない) は、公開の前に直す。
+- 2026-12-31 R1 (`feat/p5-r1`、80dfb065 から。CI は未実行): `plan`・`release.yml` の骨組み・静的な検査・試験を作った。作業内容のチェックは、後の単位で終わるので付けていない。
+  - **作ったもの**: `scripts/release-plan.py` (タグのモードと `--dispatch`。タグの形・`Cargo.toml` の版と完全に等しいこと (`-dev` は拒む)・`CHANGELOG.md` の見出し・タグのコミットが `origin/main` の祖先であること・同じ版の Release があれば `already-released`・`latest` は既存のすべてのタグと Release より数の順で高いときだけ)、`scripts/release-notes.py` (`CHANGELOG.md` の節を切る)、`.github/workflows/release.yml` (`plan`・stub 4 つ・`publish-release`)、`scripts/check-release-workflow.py` (規則 a〜j、23 §10.2)、`tests/dist.rs` (`tests/Cargo.toml` と `scripts/ci-plan.py` の `misc` に足した)。設計書は 23 §10.1・§10.2・§10.7、10-testing §6.1、ADR-428。
+  - **ついでに足した検査**: 規則 (h) は、write のジョブの `steps` の `if` と、そのジョブが (間接に) `needs` するジョブの `if` にも `always()` などを禁じる (公開のステップが、確かめに落ちたあとで動くのを防ぐ)。`publish-release` のチェックアウトは `persist-credentials: false`。
+  - **ticks**: 受け入れ条件の 5 つ (`plan` の受け入れと拒み・`latest`・権限・`uses:`・公開のジョブの歯止め)。
+  - **残り**: R2 `dist-scan.py`、R3 ドライバ・bindgen の追従 (FEAT-0350 のレビュー)、R4 `products` (Linux は `ubuntu:22.04`)、R5 `dist-archive.sh`、R6 Windows の z3、R7 ライセンス・`SOURCE-OFFER.txt`・README・例題・許す一覧・SPDX の確認、R8 `release.yml` をつなぐ (`products`・`archives`・`scan`・`test` を本物にし、`tests/dist.rs` の stub の試験を外す。`cirka --version` の確認、`publish-release` が `scan`・`test` の見た `SHA256SUMS` のハッシュを確かめる (オ))、R9 ほかのホストでの確認と閉じ。
+  - **確かめていないこと**: `release.yml` は実際の GitHub では動かしていない (`gh release download` が下書きを取れるか、`gh release list --exclude-drafts --json` の版、`GITHUB_SHA` が注記付きタグの指す先のコミットか、`fetch-depth: 0` で `origin/main` が取れるか、環境 `release` の自動作成)。最初の dispatch の実行 (R9) と、R8 の前の確認で確かめる。試験は Python の 3 つのスクリプトを走らせるだけで、この環境では Rust の試験を動かしていない (スクリプトは手で走らせ、壊した写しの規則ごとの失敗は確かめた) (書式だけ `cargo fmt --all` で整えた)。
