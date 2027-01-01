@@ -147,7 +147,10 @@ section 6.1 and 8.2), the layout of the archive: bin/cirka and
 lib/cirka/rt/x86_64-unknown-linux-gnu/{libcirka_rt.a, debug/, pic/, pic-debug/}.
 bin/cirka is an x86-64 ELF executable (64-bit little-endian, e_machine 0x3E,
 ET_EXEC, or ET_DYN for a position-independent one) whose section header table
-lies inside the file. Each of the four runtimes is an `ar` archive whose
+lies inside the file and has no section whose name starts with `.debug_` or
+`.zdebug_` (the shipped cirka is built with `-C strip=debuginfo`: no debug
+information, the symbol table stays for backtraces; sections are read by
+scripts/dist-scan.py's `elf_sections`). Each of the four runtimes is an `ar` archive whose
 members (but the symbol and long-name tables) are ELF relocatable objects
 (ET_REL) for x86-64, and there is at least one. The largest GLIBC_2.x and
 GLIBCXX_3.4.x that every ELF executable needs (its `Version needs` section) is
@@ -2163,6 +2166,17 @@ def check_linux_exe(path, readelf):
     problem = ds.elf_shape_problem(data)
     if problem:
         raise Bad(problem)
+    debug = []
+    for name, _flags in ds.elf_sections(data):
+        text = name.decode("ascii", "replace")
+        if name.startswith((b".debug_", b".zdebug_")) and text not in debug:
+            debug.append(text)
+    if debug:
+        shown = ", ".join(debug[:4]) + (", ..." if len(debug) > 4 else "")
+        raise Bad(
+            f"has debug information (sections {shown}): the shipped cirka is built "
+            "with strip=debuginfo (23 section 9.1)"
+        )
     try:
         glibc, glibcxx, err = readelf.needs(path)
     except ds.Usage as e:
@@ -2180,7 +2194,7 @@ def check_linux_exe(path, readelf):
     if problems:
         raise Bad("; ".join(problems) + f" [measured: {measured}]")
     return (
-        f"ELF x86-64 executable, {len(data)} bytes, needs at most {measured} "
+        f"ELF x86-64 executable, {len(data)} bytes, no debug sections, needs at most {measured} "
         f"(limits GLIBC_{ds.dotted(ds.GLIBC_MAX)}, GLIBCXX_{ds.dotted(ds.GLIBCXX_MAX)})"
     )
 
@@ -3128,6 +3142,17 @@ def self_test():
         expect("linux exe for another machine", "FAIL bin/cirka: ELF for machine 0x00b7, expected x86-64" in got, True)
         got = linux_dir(elf_bytes(["GLIBC_2.34"], etype=ET_REL))
         expect("linux exe is an object", "FAIL bin/cirka: ELF of type 1, expected 2 or 3" in got, True)
+        # Debug information in the compiler (the build must strip it, the symbol
+        # table stays): `.debug_*` and compressed `.zdebug_*` sections fail.
+        debug_exe = at_floor.replace(b"\0.dynstr\0", b"\0.debug_\0")
+        expect("linux exe fixture has a .debug_ section", debug_exe != at_floor, True)
+        got = linux_dir(debug_exe)
+        expect("linux exe with a .debug_ section", "FAIL bin/cirka: has debug information (sections .debug_)" in got, True)
+        zdebug_exe = at_floor.replace(b".gnu.version_r\0", b".zdebug_info\0\0\0")
+        expect("linux exe fixture has a .zdebug_ section", zdebug_exe != at_floor, True)
+        got = linux_dir(zdebug_exe)
+        expect("linux exe with a .zdebug_ section", "FAIL bin/cirka: has debug information (sections .zdebug_info)" in got, True)
+        expect("linux exe without debug sections says so", "no debug sections" in linux_dir(at_floor), True)
         got = linux_dir(b"MZ not an elf")
         expect("linux exe is no ELF", "FAIL bin/cirka: not an ELF file" in got, True)
         got = linux_dir(elf_bytes(["GLIBC_2.35"]))

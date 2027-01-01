@@ -12441,6 +12441,59 @@ fn the_linux_checker_reads_the_layout_and_the_glibc_maximum() {
     assert!(out.contains("debug: not an archive"), "{out}");
 }
 
+/// `bin/cirka` with debug information fails the linux check (the shipped
+/// compiler is built with `strip=debuginfo`: the symbol table stays, no
+/// `.debug_*` or `.zdebug_*` section does), and `Dockerfile.linux` still
+/// sets that strip.
+#[test]
+fn the_linux_checker_refuses_debug_sections_in_cirka() {
+    let dockerfile = dockerfile_code(&read("docker/Dockerfile.linux"));
+    assert!(
+        dockerfile.contains("CARGO_PROFILE_RELEASE_STRIP=debuginfo"),
+        "Dockerfile.linux no longer strips the debug information of cirka"
+    );
+    let replace = |data: &[u8], from: &[u8], to: &[u8]| -> Vec<u8> {
+        let at = data
+            .windows(from.len())
+            .position(|w| w == from)
+            .expect("the section name is in the ELF");
+        let mut v = data.to_vec();
+        v[at..at + to.len()].copy_from_slice(to);
+        v
+    };
+    for (name, from, to, shown) in [
+        (
+            "linux-debug",
+            &b"\0.dynstr\0"[..],
+            &b"\0.debug_\0"[..],
+            ".debug_",
+        ),
+        (
+            "linux-zdebug",
+            &b".gnu.version_r\0"[..],
+            &b".zdebug_info\0\0\0"[..],
+            ".zdebug_info",
+        ),
+    ] {
+        let d = linux_tree(name, &["GLIBC_2.34"], 62, &[]);
+        let exe = std::fs::read(d.join("bin/cirka")).unwrap();
+        std::fs::write(d.join("bin/cirka"), replace(&exe, from, to)).unwrap();
+        let (code, out) = check("linux", &d, &[]);
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(
+            out.contains(&format!(
+                "bin/cirka: has debug information (sections {shown})"
+            )),
+            "{name}: {out}"
+        );
+    }
+    // Without them the note says so.
+    let d = linux_tree("linux-nodebug", &["GLIBC_2.34"], 62, &[]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no debug sections"), "{out}");
+}
+
 /// `linux` takes no `--tests` or `--runtime`, `--readelf` is for it alone,
 /// and the self-test has the cases for it (and passes).
 #[test]
