@@ -16,7 +16,7 @@ mod read;
 
 use model::{Def, Globs, Header, Item, reserved};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// What to read and what to output.
@@ -83,23 +83,41 @@ pub struct Env {
     pub libclang: String,
     /// `CIRKA_LLVM_VERSION`.
     pub llvm_version: String,
-    /// `CIRKA_CLANG`, asked for its resource directory (its built-in
-    /// headers, and where its libclang is).
+    /// The clang asked for its resource directory (its built-in headers,
+    /// and where its libclang is): `CIRKA_CLANG`, else the clang of the
+    /// installed layout (`<bin>/../libexec/llvm/bin/clang`), else
+    /// `clang-<llvm_version>` in `PATH` (23-distribution.md §1.4, §8.1).
     pub clang: String,
 }
 
 impl Env {
     pub fn from_env() -> Env {
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        Env::from_lookup_in(|k| std::env::var(k).ok(), bin.as_deref())
+    }
+
+    /// Reads the tools through `get`, and the clang that `CIRKA_CLANG` does
+    /// not name from the layout around the directory `bin` of the running
+    /// program (`None`: not known). The order is the variable, the layout,
+    /// `PATH`, as the driver's (`cirka_driver::Config::from_lookup_in`,
+    /// `cirka_driver::layout::Layout::tool`, which finds the same file; this
+    /// crate does not depend on the driver, which would bring the code
+    /// generator with it). libclang is not part of an archive (23 §8.3): only
+    /// the resource directory follows the layout.
+    pub fn from_lookup_in(get: impl Fn(&str) -> Option<String>, bin: Option<&Path>) -> Env {
         let var = |k: &str, d: &str| {
-            std::env::var(k)
-                .ok()
+            get(k)
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| d.to_string())
         };
         let llvm_version = var("CIRKA_LLVM_VERSION", "23");
+        let path_clang = format!("clang-{llvm_version}");
+        let from_layout = bin.and_then(layout_clang).map(|p| p.display().to_string());
         Env {
             libclang: var("CIRKA_LIBCLANG", ""),
-            clang: var("CIRKA_CLANG", &format!("clang-{llvm_version}")),
+            clang: var("CIRKA_CLANG", &from_layout.unwrap_or(path_clang)),
             llvm_version,
         }
     }
@@ -114,6 +132,17 @@ impl Env {
         let dir = String::from_utf8(out.stdout).ok()?.trim().to_string();
         (out.status.success() && !dir.is_empty()).then_some(dir)
     }
+}
+
+/// The clang of the installed layout around the directory `bin` of
+/// `cirka`, `<bin>/../libexec/llvm/bin/clang` (`.exe` on Windows), if it is
+/// a file (23-distribution.md §8.2).
+fn layout_clang(bin: &Path) -> Option<PathBuf> {
+    let p = bin
+        .join("..")
+        .join("libexec/llvm/bin")
+        .join(format!("clang{}", std::env::consts::EXE_SUFFIX));
+    p.is_file().then_some(p)
 }
 
 /// Reads the header of `opts` and selects the declarations to output.
@@ -209,5 +238,107 @@ pub fn print(h: &Header, opts: &Options, lang: Lang, source: &str) -> String {
     match lang {
         Lang::Haskell => print_hs::print(h, opts, source),
         Lang::Cirka => print_cirka::print(h, opts, source),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A temporary installation root, removed at the end of the test.
+    struct Root(PathBuf);
+
+    impl Root {
+        fn new(name: &str) -> Root {
+            let root =
+                std::env::temp_dir().join(format!("cirka-bindgen-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            Root(root)
+        }
+
+        fn bin(&self) -> PathBuf {
+            self.0.join("bin")
+        }
+
+        /// The layout's `libexec/llvm/bin/clang`: a script that prints
+        /// `resource` for `-print-resource-dir`.
+        fn put_layout_clang(&self, resource: &str) -> PathBuf {
+            let p = self.0.join("libexec/llvm/bin/clang");
+            fake_clang(&p, resource);
+            p
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A shell script at `p` that prints `resource` as its resource directory.
+    fn fake_clang(p: &Path, resource: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, format!("#!/bin/sh\necho {resource}\n")).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The resource directory that `env`'s clang prints. A program that was
+    /// just written can still be open for writing in another thread
+    /// (ETXTBSY): ask again a few times.
+    fn resource_of(env: &Env) -> Option<String> {
+        for _ in 0..5 {
+            if let Some(dir) = env.resource_dir() {
+                return Some(dir);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        None
+    }
+
+    /// The clang of `resource_dir` is `CIRKA_CLANG`, then the layout's
+    /// `libexec/llvm/bin/clang`, then `clang-<CIRKA_LLVM_VERSION>` in `PATH`
+    /// (FEAT-0347 R3, 23 §1.4). The clangs are scripts; no real clang runs.
+    #[test]
+    fn resource_dir_looks_at_the_variable_then_the_layout_then_path() {
+        let root = Root::new("order");
+        let layout = root.put_layout_clang("/layout/res");
+        let other = root.0.join("other-clang");
+        fake_clang(&other, "/env/res");
+        let none = |_: &str| -> Option<String> { None };
+        // The layout's clang, when nothing names one.
+        let env = Env::from_lookup_in(none, Some(&root.bin()));
+        assert_eq!(
+            Path::new(&env.clang),
+            root.bin().join("../libexec/llvm/bin/clang")
+        );
+        assert!(layout.is_file());
+        assert_eq!(resource_of(&env).as_deref(), Some("/layout/res"));
+        // `CIRKA_CLANG` wins over the layout, and an empty value is no
+        // value.
+        let named = other.display().to_string();
+        let get = |k: &str| (k == "CIRKA_CLANG").then(|| named.clone());
+        let env = Env::from_lookup_in(get, Some(&root.bin()));
+        assert_eq!(env.clang, named);
+        assert_eq!(resource_of(&env).as_deref(), Some("/env/res"));
+        let empty = |k: &str| (k == "CIRKA_CLANG").then(String::new);
+        let env = Env::from_lookup_in(empty, Some(&root.bin()));
+        assert_eq!(resource_of(&env).as_deref(), Some("/layout/res"));
+        // Without either, the name in `PATH` (which `Command` looks up).
+        let env = Env::from_lookup_in(none, None);
+        assert_eq!(env.clang, "clang-23");
+        let bare = Root::new("bare");
+        let env = Env::from_lookup_in(none, Some(&bare.bin()));
+        assert_eq!(env.clang, "clang-23");
+        let v = |k: &str| (k == "CIRKA_LLVM_VERSION").then(|| "99".to_string());
+        assert_eq!(Env::from_lookup_in(v, Some(&bare.bin())).clang, "clang-99");
+        // A layout whose `libexec/llvm/bin` has a directory named `clang`,
+        // not a file, has no clang.
+        std::fs::create_dir_all(bare.0.join("libexec/llvm/bin/clang")).unwrap();
+        assert_eq!(
+            Env::from_lookup_in(none, Some(&bare.bin())).clang,
+            "clang-23"
+        );
     }
 }
