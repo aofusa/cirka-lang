@@ -632,7 +632,7 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
   1. タグが `^cirkalang-v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$` に合う (先頭の 0 は拒む) (**`0.x.y` のすべてを受け、1 以上の版は拒む**)。
   2. 版 (`cirkalang-v` を除いた部分) が `Cargo.toml` の `[workspace.package] version` と **完全に等しい**。`0.1.1-dev` は拒む (リリースのコミットが版を上げる)。
   3. `CHANGELOG.md` に、行がちょうど `## CirkaLang v<版>` の見出しがある。
-  4. **タグのコミットが `origin/main` の祖先である** (`git merge-base --is-ancestor`。ワークフローは `main` を `git fetch` してから `$GITHUB_SHA` と `origin/main` を渡す)。ブランチに載っていないコミットのタグからは公開しない。コミットが 40 桁の小文字の 16 進でないとき、git が比べられないときも止める。
+  4. **タグのコミットが `origin/main` の祖先である** (`git merge-base --is-ancestor`。ワークフローは `main` を `git fetch` してから `$GITHUB_SHA` と `origin/main` を渡す)。ブランチに載っていないコミットのタグからは公開しない。渡された値は、比べる前に `git rev-parse --verify --quiet <値>^{commit}` でコミットにする (コミットの id でも、注記付きタグのオブジェクトの id でもよい)。40 桁の小文字の 16 進でないとき、コミットにならないとき (値を名指して止める。閉じて失敗する)、git が比べられないときも止める。**この検査は、そのタグの `release.yml` と `release-plan.py` が動かすので、間違い (違うコミットへのタグ) を捕まえるもので、それらを書き換えて push する人を止めるものではない。** 後者は、所有者の選択として、`cirkalang-v*` のタグを作れる人を限るリポジトリのルール (tag ruleset) で止める (リポジトリの設定。要確認)。
   5. 同じ版の Release がない (§10.7)。
   6. `latest` の判定 (§10.7)。
 
@@ -677,13 +677,15 @@ docker run --rm -v "$PWD:/work" ghcr.io/<owner>/cirka:<version>-cross build --ta
 - (a) 全体の権限がちょうど `contents: read`。
 - (b) `contents: write` は `publish-release` の 1 ジョブだけ。`packages`・`id-token`・`attestations` の write は `publish-image` (FEAT-0348) だけ。`write-all` と他の write はなし。
 - (c) `uses:` は 3 つの `actions/*` だけで、40 桁の小文字の SHA が `ci.yml` と同じ。
-- (d) write のあるジョブは `scan`・`test` を `needs` し、環境 `release` を持ち、`if` が `github.event_name == 'push'` と `startsWith(github.ref, 'refs/tags/cirkalang-v')` を `&&` で要求する (`||`・`!`・`inputs.`・`workflow_dispatch` は拒む)。
+- (d) write のあるジョブは `scan`・`test` を `needs` し、環境 `release` を持ち、`if` が `github.event_name == 'push'`・`startsWith(github.ref, 'refs/tags/cirkalang-v')`・`needs.plan.outputs.publish == 'true'` を、最上位の `&&` の項として要求する (`||`・`!`・`inputs.`・`workflow_dispatch` は拒む)。
 - (e) トリガーは `push` の `tags: [cirkalang-v*]` (`branches` なし) と `workflow_dispatch` だけ。
 - (f) `cancel-in-progress` は false。
-- (g) `secrets.` なし。`github.token` は write のあるジョブと `plan` だけ。
+- (g) `secrets` という語がどこにもない (`secrets.X`・`secrets['X']`・`toJSON(secrets)`・キー。`\bsecrets\b`)。`github.token` と `github['token']` (空白や大文字小文字の違いも) は write のあるジョブと `plan` だけ。
 - (h) write のあるジョブとその `steps`、それが (間接に) `needs` するジョブの `if` に `always()`・`failure()`・`cancelled()` がない (落ちた、または取り消された `scan`・`test` を通してしまうため)。
 - (i) `continue-on-error` がどこにもない (落ちた `scan`・`test` を緑にするため)。
-- (j) `run` の値に `${{` がない (注入)。値は `env:` で渡す。
+- (j) `run`・`shell`・`working-directory` の値に `${{` がない (注入)。ステップ・ジョブの `defaults.run`・ワークフローの `defaults.run` のどこでも。値は `env:` で渡す。
+- (k) ジョブと各ステップの `if` に `${{` があるなら、前後の空白を除いて、ちょうど 1 つの `${{ … }}` で、中に `${{` も `}}` もない。`${{ }}` のまわりに文字があると、GitHub はそれを式でなく **文字列** と見て、空でない文字列は真になる (例: `… && ${{ needs.plan.outputs.publish == 'true' }}`、`${{ success() }} || true`)。
+- (l) ジョブの鎖: `scan` は `archives` を、`test` は `scan` を `needs` し、どちらも `if` を持たない (R8 が頼る)。
 
 試験 `tests/dist.rs` (`misc`) は、本物の `release.yml` が通ることと、規則ごとに壊した写し (置き換えが 1 回で当たらなければ試験が落ちる) が落ちることを確かめる。`products`・`archives`・`scan`・`test` が stub で `exit 1` することの試験もある (R8 が外す)。
 
