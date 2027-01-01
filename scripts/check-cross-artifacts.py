@@ -2357,9 +2357,10 @@ Z3_WINDOWS_PATCHES_ENTRY = r"  (src/[A-Za-z0-9._/-]+): (\S.*)"
 def check_z3_windows_patches(path):
     """The patch note z3-patches.txt (FEAT-0347 R6c) that the stage z3 writes
     after its replacements: a regular file (not a link) of UTF-8 text that is
-    not empty; a header whose `exactly N replacements` is there once, then one
-    line `  <path>: <what>` per replacement, each path under src/ (no `..`),
-    and N equal to the number of those lines."""
+    not empty; a header whose `exactly N replacements` is there once (N without
+    a leading zero), then one line `  <path>: <what>` per replacement, each path
+    under src/ (no empty, `.` or `..` component), and N equal to the number of
+    those lines."""
     if not os.path.lexists(path):
         raise Bad("cannot read: missing (the stage z3 writes the note on its replacements for a build that succeeded)")
     if os.path.islink(path) or not os.path.isfile(path):
@@ -2381,9 +2382,11 @@ def check_z3_windows_patches(path):
         raise Bad("the header does not say `exactly N replacements` once")
     if not entries:
         raise Bad("names no replacement")
+    if len(counts[0]) > 1 and counts[0].startswith("0"):
+        raise Bad(f"the number {counts[0]!r} in the header has a leading zero")
     for line in entries:
         m = whole(Z3_WINDOWS_PATCHES_ENTRY, line)
-        if not m or ".." in m.group(1).split("/"):
+        if not m or any(part in ("", ".", "..") for part in m.group(1).split("/")):
             raise Bad(f"the line {line!r} is not `  src/<path>: <what>`")
     if int(counts[0]) != len(entries):
         raise Bad(f"the header says exactly {counts[0]} replacements, and {len(entries)} lines name one")
@@ -5099,6 +5102,11 @@ def self_test():
     got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license)
     expect("windows-z3 clean PE passes", "FAIL" not in got and got.count("ok   ") == 4, True)
     expect(
+        "windows-z3 prints the sorted DLL list",
+        "4 DLLs: api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll, api-ms-win-crt-stdio-l1-1-0.dll, KERNEL32.dll" in got,
+        True,
+    )
+    expect(
         "windows-z3 built prints the replacements of the note",
         "ok   z3-patches.txt: 4 replacements: src/math/lp/tail_matrix.h, src/math/lp/static_matrix.h, "
         "src/math/lp/column_info.h, src/math/lp/static_matrix_def.h" in got,
@@ -5138,6 +5146,26 @@ def self_test():
             "FAIL z3-patches.txt: the line '  src/../column_info.h: m_low_bound -> m_lower_bound' is not",
         ),
         (
+            "windows-z3 z3-patches.txt with an empty component in a path fails",
+            z3_note.replace(b"  src/math/lp/column_info.h:", b"  src//column_info.h:"),
+            "FAIL z3-patches.txt: the line '  src//column_info.h: m_low_bound -> m_lower_bound' is not",
+        ),
+        (
+            "windows-z3 z3-patches.txt with a . component in a path fails",
+            z3_note.replace(b"  src/math/lp/column_info.h:", b"  src/./column_info.h:"),
+            "FAIL z3-patches.txt: the line '  src/./column_info.h: m_low_bound -> m_lower_bound' is not",
+        ),
+        (
+            "windows-z3 z3-patches.txt with a number that has a leading zero fails",
+            z3_note.replace(b"exactly 4 ", b"exactly 04 "),
+            "FAIL z3-patches.txt: the number '04' in the header has a leading zero",
+        ),
+        (
+            "windows-z3 z3-patches.txt with the number 0 and entries fails",
+            z3_note.replace(b"exactly 4 ", b"exactly 0 "),
+            "FAIL z3-patches.txt: the header says exactly 0 replacements, and 4 lines name one",
+        ),
+        (
             "windows-z3 z3-patches.txt with an entry without a description fails",
             z3_note.replace(b"column_info.h: m_low_bound -> m_lower_bound", b"column_info.h:"),
             "FAIL z3-patches.txt: the line '  src/math/lp/column_info.h:' is not",
@@ -5152,11 +5180,6 @@ def self_test():
         expect(label, want in got and got.count("FAIL") == 1 and "ok   LICENSE.txt" in got, True)
     got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license, link_note=True)
     expect("windows-z3 z3-patches.txt that is a link fails", "FAIL z3-patches.txt: is not a regular file" in got, True)
-    expect(
-        "windows-z3 prints the sorted DLL list",
-        "4 DLLs: api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll, api-ms-win-crt-stdio-l1-1-0.dll, KERNEL32.dll" in got,
-        True,
-    )
     got = z3_dir(z3_built, z3_pe(z3_dlls + ["ucrtbase.dll", "bcrypt.dll"]), z3_license)
     expect("windows-z3 allows ucrtbase.dll and bcrypt.dll", "FAIL" not in got, True)
     for label, name, hint in (
