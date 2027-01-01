@@ -2285,7 +2285,8 @@ Z3_WINDOWS_STATUSES = ("built", "failed", "skipped")
 # The DLLs that z3.exe may import beyond the list of a user's program of the
 # mingw form (MINGW_ALLOWED_DLLS and MINGW_ALLOWED_PREFIXES), lower case:
 # system DLLs only, each added when a CI build of z3.exe has measured it.
-# Empty until then, so that the first build names every other DLL it imports.
+# Empty: the first CI build (2027-01-01) imports only KERNEL32.dll and 13
+# api-ms-win-crt-* DLLs of the UCRT, all on the mingw form's list.
 Z3_WINDOWS_EXTRA_DLLS = ()
 # Refused before either list is looked at, each with its reason: the refused
 # DLLs of the mingw form (Microsoft's C and C++ runtimes, llvm-mingw's and
