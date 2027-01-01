@@ -161,13 +161,18 @@ and each has the code that its flavour should have: the symbols `cirka_rt_init`
 and `cirka_rt_shutdown` (defined, in the symbol tables of the members) in the
 pic flavours and in no other, and the text `cirka debug runtime: ` (the debug
 runtime's `fail`; `debug-rt` has no exported symbol of its own, so this string
-is its marker) in the debug flavours and in no other. The largest GLIBC_2.x and
-GLIBCXX_3.4.x that every ELF executable needs (its `Version needs` section) is
-read by scripts/dist-scan.py's own reader (`Readelf.needs` and
-`elf_shape_problem`, loaded by path, not copied) and printed; the check fails
-above GLIBC_2.34 and GLIBCXX_3.4.30 (the floor of 23 section 6.1), naming the
-version and, for GLIBC, the symbols that need it, and it fails when `readelf`
-is missing (`--readelf PATH` names it). There is no achc and no commit.txt
+is its marker) in the debug flavours and in no other. The largest GLIBC_2.x,
+GLIBCXX_3.4.x and CXXABI_1.3.x that bin/cirka needs (the entries of its version
+needs, `.gnu.version_r`; not the versions it defines) are read by
+scripts/dist-scan.py's own reader (`Readelf.needs`, `needs_problems` and
+`elf_shape_problem`, loaded by path, not copied) and printed with the largest
+GCC_ one (information only); the check fails above GLIBC_2.34, GLIBCXX_3.4.30
+and CXXABI_1.3.13 (the floor of 23 section 6.1; versions compare numerically,
+component by component), naming the version and, for GLIBC, the symbols that
+need it, and it fails on any other name that starts with GLIBC_, GLIBCXX_ or
+CXXABI_ (GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later, GLIBC_PRIVATE,
+CXXABI_TM_1, ...). It fails when `readelf` is missing (`--readelf PATH`
+names it). There is no achc and no commit.txt
 check: the Linux image builds neither into the archive.
 
 windows-mingw also checks DIR/rt/ when there is one (`build-cross.sh
@@ -2173,15 +2178,15 @@ def elf_machine_problem(data, types):
     return None
 
 
-def version_names(glibc, glibcxx):
-    """The largest versions as the text of a note."""
+def version_names(n):
+    """The largest versions of a `Needs` (scripts/dist-scan.py) as the text of a
+    note."""
     ds = dist_scan()
     parts = []
-    if glibc is not None:
-        parts.append(f"GLIBC_{ds.dotted(glibc)}")
-    if glibcxx is not None:
-        parts.append(f"GLIBCXX_{ds.dotted(glibcxx)}")
-    return ", ".join(parts) if parts else "no GLIBC or GLIBCXX version"
+    for prefix, found in (("GLIBC", n.glibc), ("GLIBCXX", n.glibcxx), ("CXXABI", n.cxxabi)):
+        if found is not None:
+            parts.append(f"{prefix}_{ds.dotted(found)}")
+    return ", ".join(parts) if parts else "no GLIBC, GLIBCXX or CXXABI version"
 
 
 def glibc_symbols(readelf, path, version, limit=12):
@@ -2259,25 +2264,27 @@ def check_linux_exe(path, readelf):
         )
     measured = None
     try:
-        glibc, glibcxx, err = readelf.needs(path)
+        needs = readelf.needs(path)
+        err = needs.error
     except ds.Usage as e:
         err = str(e)
     if err:
         problems.append(f"cannot read the versions it needs: {err}")
     else:
-        measured = version_names(glibc, glibcxx)
-        if glibc is not None and glibc > ds.GLIBC_MAX:
-            symbols = glibc_symbols(readelf, path, glibc)
-            more = f"; symbols: {', '.join(symbols)}" if symbols else ""
-            problems.append(f"needs GLIBC_{ds.dotted(glibc)} (the floor is {ds.dotted(ds.GLIBC_MAX)}){more}")
-        if glibcxx is not None and glibcxx > ds.GLIBCXX_MAX:
-            problems.append(f"needs GLIBCXX_{ds.dotted(glibcxx)} (the floor is {ds.dotted(ds.GLIBCXX_MAX)})")
+        measured = version_names(needs)
+        for kind, text in ds.needs_problems(needs):
+            if kind == "glibc":
+                symbols = glibc_symbols(readelf, path, needs.glibc)
+                text += f"; symbols: {', '.join(symbols)}" if symbols else ""
+            problems.append(text)
     if problems:
         tail = f" [measured: {measured}]" if measured else ""
         raise Bad("; ".join(problems) + tail)
+    gcc = f"; largest GCC_{ds.dotted(needs.gcc)} (information only)" if needs.gcc else ""
     return (
         f"ELF x86-64 executable, {len(data)} bytes, no debug sections, needs at most {measured} "
-        f"(limits GLIBC_{ds.dotted(ds.GLIBC_MAX)}, GLIBCXX_{ds.dotted(ds.GLIBCXX_MAX)})"
+        f"(limits GLIBC_{ds.dotted(ds.GLIBC_MAX)}, GLIBCXX_{ds.dotted(ds.GLIBCXX_MAX)}, "
+        f"CXXABI_{ds.dotted(ds.CXXABI_MAX)}{gcc})"
     )
 
 
@@ -3387,6 +3394,53 @@ def self_test():
         expect("linux exe needing GLIBC_2.35", "FAIL bin/cirka: needs GLIBC_2.35 (the floor is 2.34)" in got and "[measured: GLIBC_2.35]" in got, True)
         got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.31"]))
         expect("linux exe needing GLIBCXX_3.4.31", "FAIL bin/cirka: needs GLIBCXX_3.4.31 (the floor is 3.4.30)" in got, True)
+        # The version names of 23 section 6.1: the CXXABI ceiling and the refused
+        # names, whatever else the file needs.
+        for label, names, want, stays in (
+            ("GLIBC_ABI_DT_RELR", ["GLIBC_2.34", "GLIBC_ABI_DT_RELR"], "needs GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later", "[measured: GLIBC_2.34]"),
+            ("GLIBC_PRIVATE", ["GLIBC_2.17", "GLIBC_PRIVATE"], "needs GLIBC_PRIVATE, a version name that is not numbered", "[measured: GLIBC_2.17]"),
+            ("CXXABI_1.3.14", ["GLIBC_2.34", "CXXABI_1.3.14"], "needs CXXABI_1.3.14 (the floor is 1.3.13)", "CXXABI_1.3.14]"),
+            ("CXXABI_TM_1", ["CXXABI_1.3.13", "CXXABI_TM_1"], "needs CXXABI_TM_1, a version name that is not numbered", "CXXABI_1.3.13]"),
+            ("CXXABI_FLOAT128", ["CXXABI_FLOAT128"], "needs CXXABI_FLOAT128, a version name that is not numbered", "no GLIBC, GLIBCXX or CXXABI version]"),
+            ("GLIBCXX_DEBUG_MESSAGE_LENGTH", ["GLIBCXX_3.4", "GLIBCXX_DEBUG_MESSAGE_LENGTH"], "needs GLIBCXX_DEBUG_MESSAGE_LENGTH, a version name", "GLIBCXX_3.4]"),
+        ):
+            got = linux_dir(elf_bytes(names))
+            expect(f"linux exe needing {label}", want in got, True)
+            expect(f"linux exe needing {label} prints the maxima", stays in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GLIBCXX_3.4.30", "CXXABI_1.3.13"]))
+        expect("linux exe at the CXXABI_1.3.13 ceiling", "FAIL" not in got and "needs at most GLIBC_2.34, GLIBCXX_3.4.30, CXXABI_1.3.13" in got, True)
+        got = linux_dir(elf_bytes(["CXXABI_1.3.9", "CXXABI_1.3.13", "CXXABI_1.3.2"]))
+        expect("linux CXXABI versions compare by number", "FAIL" not in got and "needs at most CXXABI_1.3.13" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.4", "GLIBC_2.34"]))
+        expect("linux GLIBC_2.4 with GLIBC_2.34 gives 2.34", "FAIL" not in got and "needs at most GLIBC_2.34 (" in got, True)
+        got = linux_dir(elf_bytes(["GLIBC_2.34", "GCC_3.0", "GCC_4.2.0", "GCC_12.0.0"]))
+        expect("linux prints the largest GCC_ as information", "FAIL" not in got and "largest GCC_12.0.0 (information only)" in got, True)
+        # A fake readelf whose output has a version definition section that
+        # defines GLIBC_2.99 (and a name of the definition's parent): only the
+        # version needs count.
+        fake_text = (
+            "Version definition section '.gnu.version_d' contains 2 entries:\n"
+            " Addr: 0x0000000000000000  Offset: 0x000040  Link: 3 (.dynstr)\n"
+            "  0x0000: Rev: 1  Flags: BASE   Index: 1  Cnt: 1  Name: libx.so\n"
+            "  0x001c: Rev: 1  Flags: none   Index: 2  Cnt: 1  Name: GLIBC_2.99\n"
+            "\n"
+            "Version needs section '.gnu.version_r' contains 1 entry:\n"
+            " Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n"
+            "  000000: Version: 1  File: libc.so.6  Cnt: 2\n"
+            "  0x0010:   Name: GLIBC_2.17  Flags: none  Version: 3\n"
+            "  0x0020:   Name: GLIBC_2.34  Flags: none  Version: 2\n"
+        )
+        with tempfile.TemporaryDirectory() as fake_dir:
+            fake = os.path.join(fake_dir, "readelf")
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\ncat <<'EOF'\n" + fake_text + "EOF\n")
+            os.chmod(fake, 0o755)
+            got = linux_dir(at_floor, readelf=fake)
+            expect(
+                "linux version definitions do not count",
+                "FAIL" not in got and "needs at most GLIBC_2.34 (" in got and "2.99" not in got,
+                True,
+            )
         got = linux_dir(at_floor, readelf="/nonexistent/readelf")
         expect("linux with no readelf", "FAIL bin/cirka: cannot read the versions it needs" in got, True)
         got = linux_dir(at_floor, archives={"pic": elf_ar([elf_bytes(etype=ET_REL, machine=183)])})

@@ -12517,6 +12517,43 @@ fn the_linux_checker_reads_the_layout_and_the_glibc_maximum() {
         out.contains("needs GLIBCXX_3.4.31 (the floor is 3.4.30)"),
         "{out}"
     );
+    // The CXXABI ceiling (GCC 12's libstdc++, CXXABI_1.3.13) and the names that
+    // are not numbered: they fail next to a numbered maximum within the floor.
+    let d = linux_tree("linux-cxxabi-ok", &["GLIBC_2.34", "CXXABI_1.3.13"], 62, &[]);
+    let (code, out) = check("linux", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("needs at most GLIBC_2.34, CXXABI_1.3.13"),
+        "{out}"
+    );
+    for (name, names, want) in [
+        (
+            "linux-cxxabi",
+            &["GLIBC_2.34", "CXXABI_1.3.14"][..],
+            "needs CXXABI_1.3.14 (the floor is 1.3.13)",
+        ),
+        (
+            "linux-relr",
+            &["GLIBC_2.34", "GLIBC_ABI_DT_RELR"],
+            "needs GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later",
+        ),
+        (
+            "linux-private",
+            &["GLIBC_2.17", "GLIBC_PRIVATE"],
+            "needs GLIBC_PRIVATE, a version name that is not numbered",
+        ),
+        (
+            "linux-tm",
+            &["CXXABI_1.3.13", "CXXABI_TM_1"],
+            "needs CXXABI_TM_1, a version name that is not numbered",
+        ),
+    ] {
+        let d = linux_tree(name, names, 62, &[]);
+        let (code, out) = check("linux", &d, &[]);
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(out.contains(want), "{name}: {out}");
+        assert!(out.contains("[measured: "), "{name}: {out}");
+    }
     // No readelf: the check fails, it does not pass on nothing.
     let d = linux_tree("linux-noreadelf", &["GLIBC_2.34"], 62, &[]);
     let (code, out) = check("linux", &d, &["--readelf", "/nonexistent/readelf"]);
@@ -12717,6 +12754,11 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
         "linux exe with an unloaded .debug_info",
         "linux exe with an unloaded .zdebug_info",
         "linux one archive under all four names",
+        "linux exe at the CXXABI_1.3.13 ceiling",
+        "linux CXXABI versions compare by number",
+        "linux GLIBC_2.4 with GLIBC_2.34 gives 2.34",
+        "linux prints the largest GCC_ as information",
+        "linux version definitions do not count",
         "msvc runtime good pair (regular and big-object headers)",
         "msvc runtime as a GNU/ELF archive",
         "msvc runtime identical files",

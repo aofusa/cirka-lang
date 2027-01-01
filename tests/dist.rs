@@ -2148,6 +2148,171 @@ fn scan_refuses_an_elf_above_the_glibc_and_libstdcxx_floors() {
     assert_scan_passes(&c.run());
 }
 
+/// A `readelf` that prints `text` whatever it is asked: check 6b's reading of
+/// the version needs, with the text of a real `readelf -V --wide`.
+fn fake_readelf(c: &Case, text: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = c.lists.join("fake-readelf");
+    std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{text}EOF\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// The version needs section of `readelf -V --wide` for `names` (all of one
+/// file), after a version definition section that defines `defines`.
+fn version_sections(defines: &[&str], names: &[&str]) -> String {
+    let mut t = String::new();
+    if !defines.is_empty() {
+        t += &format!(
+            "Version definition section '.gnu.version_d' contains {} entries:\n \
+             Addr: 0x0000000000000000  Offset: 0x000040  Link: 3 (.dynstr)\n  \
+             0x0000: Rev: 1  Flags: BASE   Index: 1  Cnt: 1  Name: libx.so\n",
+            defines.len() + 1
+        );
+        for (i, d) in defines.iter().enumerate() {
+            t += &format!(
+                "  0x{:04x}: Rev: 1  Flags: none   Index: {}  Cnt: 1  Name: {d}\n",
+                0x1c * (i + 1),
+                i + 2
+            );
+        }
+        t += "\n";
+    }
+    t += &format!(
+        "Version needs section '.gnu.version_r' contains 1 entry:\n \
+         Addr: 0x0000000000000000  Offset: 0x000058  Link: 1 (.dynstr)\n  \
+         000000: Version: 1  File: libc.so.6  Cnt: {}\n",
+        names.len()
+    );
+    for (i, n) in names.iter().enumerate() {
+        t += &format!(
+            "  0x{:04x}:   Name: {n}  Flags: none  Version: {}\n",
+            0x10 * (i + 1),
+            i + 2
+        );
+    }
+    t
+}
+
+/// Check 6b reads the entries of the version needs and nothing else: the
+/// largest GLIBC_, GLIBCXX_ and CXXABI_ versions against 2.34, 3.4.30 and
+/// 1.3.13 (numerically), and any other name of those families fails, named
+/// (FEAT-0347 R4 fix round 2).
+#[test]
+fn scan_reads_the_version_needs_and_refuses_names_that_are_not_numbered() {
+    // (the names needed, the names defined, the text the failure has: None passes)
+    let cases: &[(&[&str], &[&str], Option<&str>)] = &[
+        // A numbered name next to an unnumbered one: the name fails, even
+        // though the numbered maximum (2.34) is within the floor.
+        (
+            &["GLIBC_2.34", "GLIBC_ABI_DT_RELR"],
+            &[],
+            Some("needs GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later"),
+        ),
+        (
+            &["GLIBC_2.17", "GLIBC_PRIVATE"],
+            &[],
+            Some("needs GLIBC_PRIVATE, a version name that is not numbered"),
+        ),
+        (
+            &["GLIBC_2.34", "GLIBC_ABI_FOO"],
+            &[],
+            Some("needs GLIBC_ABI_FOO, a version name that is not numbered"),
+        ),
+        // The CXXABI ceiling: 1.3.13 is GCC 12's libstdc++.
+        (&["GLIBC_2.34", "CXXABI_1.3.13"], &[], None),
+        (
+            &["CXXABI_1.3.13", "CXXABI_1.3.14"],
+            &[],
+            Some("needs CXXABI_1.3.14 (the floor is 1.3.13)"),
+        ),
+        (
+            &["CXXABI_1.3.9", "CXXABI_1.3.13", "CXXABI_1.3.2"],
+            &[],
+            None,
+        ),
+        (
+            &["CXXABI_1.4"],
+            &[],
+            Some("needs CXXABI_1.4 (the floor is 1.3.13)"),
+        ),
+        (
+            &["CXXABI_1.3.13", "CXXABI_TM_1"],
+            &[],
+            Some("needs CXXABI_TM_1, a version name that is not numbered"),
+        ),
+        (
+            &["CXXABI_FLOAT128"],
+            &[],
+            Some("needs CXXABI_FLOAT128, a version name that is not numbered"),
+        ),
+        (
+            &["GLIBCXX_3.4.30", "GLIBCXX_DEBUG_MESSAGE_LENGTH"],
+            &[],
+            Some("needs GLIBCXX_DEBUG_MESSAGE_LENGTH, a version name"),
+        ),
+        // Numeric order: 2.4 is below 2.34, 3.4.9 below 3.4.30.
+        (&["GLIBC_2.4", "GLIBC_2.34"], &[], None),
+        (&["GLIBCXX_3.4.9", "GLIBCXX_3.4.30"], &[], None),
+        // Names of other libraries are not held to a floor.
+        (
+            &["GLIBC_2.34", "GCC_3.0", "GCC_4.2.0", "GCC_99.0"],
+            &[],
+            None,
+        ),
+        // The versions the file defines do not count.
+        (
+            &["GLIBC_2.34"],
+            &["GLIBC_2.99", "GLIBC_PRIVATE", "CXXABI_1.3.99"],
+            None,
+        ),
+        (
+            &["GLIBC_2.35"],
+            &["GLIBC_2.2.5"],
+            Some("needs GLIBC_2.35 (the floor is 2.34)"),
+        ),
+    ];
+    for (needs, defines, fails) in cases {
+        let c = Case::new();
+        c.elf("bin/cirka", &["GLIBC_2.2.5"]);
+        let readelf = fake_readelf(&c, &version_sections(defines, needs));
+        let out = c.run_with(&[], &["--readelf", &readelf]);
+        match fails {
+            None => assert_scan_passes(&out),
+            Some(text) => {
+                assert_scan_fails(&out, "6b", "bin/cirka");
+                assert!(
+                    out.stdout.contains(text),
+                    "{needs:?} {defines:?}: no {text:?} in:\n{}",
+                    out.stdout
+                );
+            }
+        }
+    }
+    // The fixtures use the real format: the real readelf reads the helper's ELF
+    // the same way (GLIBC_2.34 with an unnumbered name).
+    let c = Case::new();
+    c.elf("bin/cirka", &["GLIBC_2.34", "GLIBC_ABI_DT_RELR"]);
+    let out = c.run();
+    assert_scan_fails(&out, "6b", "bin/cirka");
+    assert!(
+        out.stdout
+            .contains("needs GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later"),
+        "{}",
+        out.stdout
+    );
+    let c = Case::new();
+    c.elf("bin/cirka", &["CXXABI_1.3.14"]);
+    let out = c.run();
+    assert_scan_fails(&out, "6b", "bin/cirka");
+    assert!(
+        out.stdout
+            .contains("needs CXXABI_1.3.14 (the floor is 1.3.13)"),
+        "{}",
+        out.stdout
+    );
+}
+
 #[test]
 fn scan_passes_the_open_sdk_tree_and_checks_it_against_the_lists() {
     let mut c = Case::new();
