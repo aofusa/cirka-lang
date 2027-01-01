@@ -90,7 +90,12 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              successful, is of the same workflow as this run
                              and was started by a push, and passes
                              `--allow-commit-mismatch` to dist-products.sh;
-                             no condition on `ci-cross` (D6). Refused with
+                             no condition on `ci-cross` (D6), except that it
+                             must not hold `windows-z3` (refused: the job
+                             `z3-windows` would check this run's artifact
+                             while `dist` uses the products of <run-id>, and a
+                             run whose z3 for Windows failed or was skipped
+                             ends red, so it cannot be <run-id>). Refused with
                              `ci-mode: bless`, `ci-bench`,
                              `ci-bootstrap-measure` and `ci-dense-bench`
     ci-bench: <sha>          compare the native speed of this commit with the
@@ -541,7 +546,7 @@ def cross_entry(name):
 def dist_request(value, cross):
     """The `ci-dist` line: (`archives` or empty, the run id or empty). With no
     run id the products of this run are used, so `ci-cross` must hold all of
-    DIST_PRODUCTS."""
+    DIST_PRODUCTS; with a run id `ci-cross` must not hold `windows-z3`."""
     if value is None or value.strip().lower() in ("", "none"):
         return "", ""
     m = whole(DIST_LINE, value.strip())
@@ -551,6 +556,13 @@ def dist_request(value, cross):
             f" 1 to 16 digits, no leading zero, at most {DIST_RUN_MAX})"
         )
     run = m.group(1) or ""
+    if m.group(1) and "windows-z3" in cross:
+        fail(
+            "ci-dist: archives from <run-id> cannot be combined with ci-cross: windows-z3"
+            " (the job z3-windows would check the artifact of this run, while dist would use"
+            " the products of the earlier run; a run whose z3 for Windows failed or was"
+            " skipped ends red, so it cannot be the earlier run either)"
+        )
     if run and int(run) > DIST_RUN_MAX:
         fail(
             f"ci-dist: the run id {run} is above {DIST_RUN_MAX} (2^53 - 1):"

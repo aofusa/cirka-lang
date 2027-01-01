@@ -182,7 +182,14 @@
 #                            it as a number; D6), so that
 #                            a unit iterates on the archives without rebuilding
 #                            (a full run takes hours; its artifacts are kept 7
-#                            days). No condition on `ci-cross`. Before any
+#                            days). No condition on `ci-cross`, except that it
+#                            must not hold `windows-z3`: the plan refuses that
+#                            together with this line, since `z3-windows` would
+#                            check this run's artifact while dist used the
+#                            other run's products (and a run whose z3 for
+#                            Windows failed or was skipped ends red, so it
+#                            cannot be a source: `from` takes only a run that
+#                            succeeded). Before any
 #                            download the job checks with `gh api` that the run
 #                            belongs to this repository, is of the same workflow
 #                            as this run (`workflow_id`), was started by a push

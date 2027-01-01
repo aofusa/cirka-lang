@@ -13669,6 +13669,45 @@ fn ci_dist_from_a_run_gives_the_run_id_and_asks_nothing_of_ci_cross() {
     );
 }
 
+/// `ci-dist: archives from <run-id>` and `windows-z3` in `ci-cross` are refused
+/// together (R6c, fix 1): the job z3-windows would check this run's artifact
+/// while dist uses the products of the other run. Without `windows-z3` the line
+/// is still accepted.
+#[test]
+fn ci_dist_from_a_run_is_refused_beside_windows_z3_in_ci_cross() {
+    for cross in [
+        "windows-z3",
+        "linux,windows-z3",
+        DIST_SYSTEMS,
+        "windows-z3\nci-z3-windows: skip",
+    ] {
+        let msg = format!("ci-cross: {cross}\nci-dist: archives from 123\nci-shards: misc");
+        let e = plan(&msg, "ci/run").unwrap_err();
+        assert!(
+            e.contains("ci-dist: archives from <run-id>") && e.contains("ci-cross: windows-z3"),
+            "{cross}: {e}"
+        );
+    }
+    // The cross systems that are not windows-z3 stay accepted.
+    let p = plan(
+        "ci-cross: linux,windows-mingw,macos-runtime\nci-dist: archives from 123\nci-shards: misc",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(
+        (p["dist"].as_str(), p["dist_run"].as_str()),
+        ("archives", "123")
+    );
+    // The products of this run (no `from`) still take windows-z3.
+    let msg = format!("ci-cross: {DIST_SYSTEMS}\nci-dist: archives\nci-shards: misc");
+    assert_eq!(plan(&msg, "ci/run").unwrap()["dist_run"], "");
+    // The refusal is written in the planner's header and in ci.yml.
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("must not hold `windows-z3`"));
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("must not hold `windows-z3`"));
+}
+
 /// The run id is read as a JavaScript number by download-artifact: 2^53 - 1 is the
 /// largest that is exact, and 16 digits is not the limit.
 #[test]
