@@ -15819,18 +15819,17 @@ fn the_test_step_prints_the_z3_the_tests_use_before_the_commands_of_the_shard() 
 /// argument on a line; `env` is set, `unset` removed. Returns the status,
 /// stderr and the arguments of the one call of docker (empty when none).
 fn ci_docker_run(name: &str, env: &[(&str, &str)], unset: &[&str]) -> (i32, String, Vec<String>) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = fresh(name);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = dir.join("docker.log");
-    let fake = bin.join("docker");
-    std::fs::write(
-        &fake,
+    // Started at once by ci-docker.sh: the test process never opens it
+    // (BUG-0355).
+    cirka_integration::write_executable(
+        &bin.join("docker"),
         "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_DOCKER_LOG\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let path = format!(
         "{}:{}",
         bin.display(),
