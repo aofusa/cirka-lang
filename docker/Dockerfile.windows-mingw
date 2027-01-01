@@ -329,14 +329,17 @@ ENTRYPOINT ["/tests-win/none"]
 #   Z3_SOURCE_COMMIT. tar then unpacks it with no owner and no permissions
 #   from the archive. Any mismatch fails the build: the pin is renewed with a
 #   ticket, never silently.
-# - Three exact replacements are made in the unpacked source (the list is in
+# - Four exact replacements are made in the unpacked source (the list is in
 #   the RUN of the fetch, each old text must occur exactly once or the image
 #   fails). z3 4.8.16 was released with template code that no build
-#   instantiates and that has three errors: a class that has its base only
+#   instantiates and that has four errors: a class that has its base only
 #   under Z3DEBUG but uses the base's member unconditionally
-#   (math/lp/tail_matrix.h), and two misspelt members (math/lp/static_matrix.h
+#   (math/lp/tail_matrix.h), two misspelt members (math/lp/static_matrix.h
 #   `get` for `get_elem`, math/lp/column_info.h `m_low_bound` for
-#   `m_lower_bound`). GCC and MSVC never look at them; a clang newer than
+#   `m_lower_bound`), and a copying constructor that no build instantiates
+#   calling a member by its old name (math/lp/static_matrix_def.h
+#   `get_value_of_column_cell`, now `get_val`; fix 2, found by the -k0
+#   run). GCC and MSVC never look at them; a clang newer than
 #   that (llvm-mingw's 23) diagnoses a member that the current instantiation
 #   lacks already at the template's definition. Each replacement touches code
 #   that no build instantiates, so the binary is what the pinned source
@@ -446,7 +449,8 @@ RUN set -eu; \
         patches = [ \
             ("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif"), \
             ("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)"), \
-            ("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)")]; \
+            ("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)"), \
+            ("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)")]; \
         data = [(root / p).read_bytes() for p, o, n in patches]; \
         bad = [p + ": the old text occurs " + str(d.count(o)) + " times, not once" for d, (p, o, n) in zip(data, patches) if d.count(o) != 1]; \
         bad and sys.exit("z3 source patch: " + "; ".join(bad)); \

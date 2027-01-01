@@ -15721,11 +15721,12 @@ fn the_z3_stage_builds_z3_from_the_pinned_source_with_llvm_mingw_alone() {
         "{ printf 'failed\\nerrors:\\n'; cat /z3/errors.txt; tail -n 200 /z3/build.log; } > /out/z3-build.txt; \\",
         "echo \"z3 build errors:\"; \\",
         "cat /z3/errors.txt; \\",
-        // The patch step: three exact replacements, each old text once.
+        // The patch step: four exact replacements, each old text once.
         "python3 -I -B -c 'import pathlib, sys; \\",
         r##"("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif"),"##,
         r#"("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)"),"#,
-        r#"("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)")]; \"#,
+        r#"("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)"), \"#,
+        r#"("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)")]; \"#,
         r#"if d.count(o) != 1]; \"#,
         r#"bad and sys.exit("z3 source patch: " + "; ".join(bad)); \"#,
         r#"print("z3 source: " + str(len(patches)) + " patches applied")' \"#,
@@ -15847,12 +15848,12 @@ fn run_z3_patches(root: &Path) -> (i32, String, String) {
     )
 }
 
-/// The patch step of the stage `z3` (fix 1) on excerpts of the three files of
-/// z3 4.8.16: it makes the three replacements and says so; a second run finds
+/// The patch step of the stage `z3` (fixes 1 and 2) on excerpts of the four
+/// files of z3 4.8.16: it makes the four replacements and says so; a second run finds
 /// none of the old texts and fails with each path and its count; a file whose
 /// old text occurs twice fails the step and changes no file.
 #[test]
-fn the_z3_patch_step_makes_three_exact_replacements_and_counts_them() {
+fn the_z3_patch_step_makes_four_exact_replacements_and_counts_them() {
     let tail_matrix = r##"#include "math/lp/lp_settings.h"
 namespace lp {
 template <typename T, typename X>
@@ -15876,18 +15877,20 @@ public:
 "##;
     let static_matrix = "x = v.m_matrix.get(v.m_row, v.m_col);\n";
     let column_info = "m_lower_bound == c.m_low_bound) &&\n";
+    let static_matrix_def = "            set(col.var(), m, A.get_value_of_column_cell(col));\n";
     let write_tree = |dir: &Path, static_matrix: &str| {
         let lp = dir.join("src/math/lp");
         std::fs::create_dir_all(&lp).unwrap();
         std::fs::write(lp.join("tail_matrix.h"), tail_matrix).unwrap();
         std::fs::write(lp.join("static_matrix.h"), static_matrix).unwrap();
         std::fs::write(lp.join("column_info.h"), column_info).unwrap();
+        std::fs::write(lp.join("static_matrix_def.h"), static_matrix_def).unwrap();
     };
     let tmp = fresh("z3-patch");
-    write_tree(&*tmp, static_matrix);
+    write_tree(&tmp, static_matrix);
     let (code, out, err) = run_z3_patches(&tmp);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(out, "z3 source: 3 patches applied\n");
+    assert_eq!(out, "z3 source: 4 patches applied\n");
     let lp = tmp.join("src/math/lp");
     let got = std::fs::read_to_string(lp.join("tail_matrix.h")).unwrap();
     let (open, close) = ("    struct ref_row {", "return ref_row(*this, i);}\n");
@@ -15902,10 +15905,19 @@ public:
         std::fs::read_to_string(lp.join("column_info.h")).unwrap(),
         column_info.replace("c.m_low_bound", "c.m_lower_bound")
     );
+    assert_eq!(
+        std::fs::read_to_string(lp.join("static_matrix_def.h")).unwrap(),
+        static_matrix_def.replace("A.get_value_of_column_cell(", "A.get_val(")
+    );
     // A second run: the old texts are gone.
     let (code, out, err) = run_z3_patches(&tmp);
     assert_ne!(code, 0, "{out}");
-    for f in ["tail_matrix.h", "static_matrix.h", "column_info.h"] {
+    for f in [
+        "tail_matrix.h",
+        "static_matrix.h",
+        "column_info.h",
+        "static_matrix_def.h",
+    ] {
         assert!(
             err.contains(&format!(
                 "src/math/lp/{f}: the old text occurs 0 times, not once"
@@ -15915,7 +15927,7 @@ public:
     }
     // An old text that occurs twice: nothing is written.
     let twice = fresh("z3-patch-twice");
-    write_tree(&*twice, &format!("{static_matrix}{static_matrix}"));
+    write_tree(&twice, &format!("{static_matrix}{static_matrix}"));
     let (code, _, err) = run_z3_patches(&twice);
     assert_ne!(code, 0);
     assert!(
@@ -15930,6 +15942,10 @@ public:
     assert_eq!(
         std::fs::read_to_string(twice.join("src/math/lp/column_info.h")).unwrap(),
         column_info
+    );
+    assert_eq!(
+        std::fs::read_to_string(twice.join("src/math/lp/static_matrix_def.h")).unwrap(),
+        static_matrix_def
     );
 }
 
