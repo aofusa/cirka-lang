@@ -4819,7 +4819,7 @@ fn archive_refuses_products_that_differ_from_their_sums_or_are_not_listed() {
 
 /// (kind of the helper, the archive that holds the member, a piece of the
 /// member's name, the reason the script gives).
-const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
+const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 31] = [
     (
         "abs-name",
         MACOS_PIN_FILE,
@@ -4968,6 +4968,21 @@ const UNSAFE_MEMBERS: [(&str, &str, &str, &str); 29] = [
         "bin/ld.lld.exe",
         "encrypted",
     ),
+    // A corrupt bzip2 stream raises OSError ("Invalid data stream"), not
+    // BadZipFile: the link member is named in the first pass, and the regular
+    // member in the second is "cannot be read", not "cannot be written".
+    (
+        "zip-bz2-link",
+        WINDOWS_PIN_FILE,
+        "lib/bzlink",
+        "cannot be read",
+    ),
+    (
+        "zip-bz2-file",
+        WINDOWS_PIN_FILE,
+        "bin/ld.lld.exe",
+        "cannot be read (the archive is corrupt): Invalid data stream",
+    ),
 ];
 
 #[test]
@@ -4984,6 +4999,7 @@ fn archive_refuses_each_unsafe_member_of_a_pinned_archive_naming_both() {
             assert!(err.contains(want), "{kind}: {want}: {err}");
         }
         assert!(!err.contains("Traceback"), "{kind}: {err}");
+        assert!(!err.contains("cannot be written"), "{kind}: {err}");
     }
     // Links that stay inside the tree are kept: the good archives have them
     // (ld.lld, clang), and the run passes.

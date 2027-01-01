@@ -122,7 +122,10 @@ BAD_ZIP = ["zip-abs-name", "zip-dotdot", "zip-link-out", "zip-duplicate", "zip-d
 #   zip-corrupt: a wanted zip member whose data does not match its CRC;
 #   zip-lzma-link: a link member of the zip that is LZMA-compressed and corrupt;
 #   zip-method / zip-encrypted: a wanted zip member whose method is not one
-#     that Python reads (both headers patched) / whose flag bit 0 is set.
+#     that Python reads (both headers patched) / whose flag bit 0 is set;
+#   zip-bz2-link / zip-bz2-file: a link member / a wanted regular member of the
+#     zip that is bzip2-compressed and corrupt (Python raises OSError, not
+#     BadZipFile, for a bad bzip2 stream).
 # (A good chain in a zip is the command `zip-chain`: no wanted member of the
 # Windows zip is a link, so the script cannot be made to resolve one.)
 CHAIN_LINUX = [
@@ -140,7 +143,7 @@ CHAIN_LINUX = [
     "chain-dotmissing",
 ]
 CHAIN_ZIP = ["zip-chain-out"]
-CORRUPT_ZIP = ["zip-corrupt", "zip-lzma-link", "zip-method", "zip-encrypted"]
+CORRUPT_ZIP = ["zip-corrupt", "zip-lzma-link", "zip-method", "zip-encrypted", "zip-bz2-link", "zip-bz2-file"]
 CORRUPT_MEMBER = "bin/ld.lld.exe"
 # The Windows zip holds the same builtins as the Linux release.
 OTHER = ["same-builtins"]
@@ -460,6 +463,8 @@ def build_zip(path, top, files, links, bad, empty_dirs=()):
             # zip-corrupt: one wanted member is stored, so that its bytes can
             # be changed in the file (below) without changing its CRC.
             stored = zipfile.ZIP_STORED if bad == "zip-corrupt" and p == CORRUPT_MEMBER else zipfile.ZIP_DEFLATED
+            if bad == "zip-bz2-file" and p == CORRUPT_MEMBER:
+                stored = zipfile.ZIP_BZIP2
             zip_add(zf, f"{top}/{p}", files[p][0], files[p][1], compress=stored)
         for d in sorted(empty_dirs):
             zf.writestr(f"{top}/{d}/", b"")
@@ -479,6 +484,8 @@ def build_zip(path, top, files, links, bad, empty_dirs=()):
             zip_add(zf, f"{top}/BIN/ld.lld.exe", b"x", 0o755)
         elif bad == "zip-lzma-link":
             zip_add(zf, f"{top}/lib/lzlink", b"bin/ld.lld.exe", 0o777, stat.S_IFLNK, compress=zipfile.ZIP_LZMA)
+        elif bad == "zip-bz2-link":
+            zip_add(zf, f"{top}/lib/bzlink", b"../bin/ld.lld.exe", 0o777, stat.S_IFLNK, compress=zipfile.ZIP_BZIP2)
         elif bad and bad not in CORRUPT_ZIP:
             raise SystemExit(f"unknown kind {bad}")
 
@@ -533,6 +540,22 @@ def corrupt_lzma(path, member):
     open(path, "wb").write(bytes(raw))
 
 
+def corrupt_bz2(path, member):
+    """Changes the first byte after the `BZh9` header of the bzip2 stream of
+    `member` (the block magic): Python raises OSError("Invalid data stream")."""
+    raw = bytearray(open(path, "rb").read())
+    with zipfile.ZipFile(path) as zf:
+        info = zf.getinfo(member)
+    local = info.header_offset
+    n = int.from_bytes(raw[local + 26 : local + 28], "little")
+    m = int.from_bytes(raw[local + 28 : local + 30], "little")
+    at = local + 30 + n + m
+    if bytes(raw[at : at + 3]) != b"BZh":
+        raise SystemExit(f"corrupt_bz2: {member} is not bzip2")
+    raw[at + 4] ^= 0xFF
+    open(path, "wb").write(bytes(raw))
+
+
 def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
     lst = read_list(list_path)
     removed = [
@@ -561,6 +584,10 @@ def cmd_llvm_mingw(out, list_path, removed_path, bad=None):
                 patch_zip(path, f"{TOPS[host]}/{CORRUPT_MEMBER}", method=99)
             elif bad == "zip-encrypted":
                 patch_zip(path, f"{TOPS[host]}/{CORRUPT_MEMBER}", flag=1)
+            elif bad == "zip-bz2-link":
+                corrupt_bz2(path, f"{TOPS[host]}/lib/bzlink")
+            elif bad == "zip-bz2-file":
+                corrupt_bz2(path, f"{TOPS[host]}/{CORRUPT_MEMBER}")
         else:
             tar_bad = bad if (host == "macos-universal" and bad in BAD_TAR) else None
             build_tar(path, TOPS[host], files, links, tar_bad, empty_dirs)

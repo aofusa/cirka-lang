@@ -552,7 +552,16 @@ def zip_members(path, label):
                         raise Refuse(f"{label}: member {ascii(info.filename)}: a link with a target of {info.file_size} bytes")
                     try:
                         target = zf.read(info).decode("utf-8", "replace")
-                    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, NotImplementedError, RuntimeError) as e:
+                    except (
+                        zipfile.BadZipFile,
+                        zlib.error,
+                        lzma.LZMAError,
+                        EOFError,
+                        OSError,
+                        NotImplementedError,
+                        RuntimeError,
+                    ) as e:
+                        # OSError: a corrupt bzip2 stream ("Invalid data stream").
                         raise Refuse(
                             f"{label}: member {ascii(info.filename)}: cannot be read "
                             f"(corrupt, encrypted or of an unsupported compression method): {e}"
@@ -635,6 +644,48 @@ def resolve_link(rel, links, kinds, below, what):
     return final, via, dirs
 
 
+# What reading a member's data can raise: a corrupt member (zip CRC,
+# deflate, LZMA, a bzip2 stream, which raises OSError "Invalid data stream",
+# xz), and a member that Python does not read (encrypted, an unknown method).
+READ_CORRUPT = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, tarfile.TarError, OSError)
+READ_UNSUPPORTED = (NotImplementedError, RuntimeError)
+
+
+def read_refusal(what, e):
+    if isinstance(e, READ_UNSUPPORTED):
+        return Refuse(f"{what}: cannot be read (encrypted or of an unsupported compression method): {e}")
+    return Refuse(f"{what}: cannot be read (the archive is corrupt): {e}")
+
+
+def copy_member(opener, out, what):
+    """Copies the data of one member to `out`, keeping a read error ("cannot
+    be read") apart from a write error ("cannot be written"): both raise
+    OSError for some causes (a corrupt bzip2 stream, a full disk)."""
+    try:
+        src = opener()
+    except READ_CORRUPT + READ_UNSUPPORTED as e:
+        raise read_refusal(what, e)
+    with src:
+        try:
+            dst = open(out, "wb")
+        except OSError as e:
+            raise Refuse(f"{what}: cannot be written: {e}")
+        # Every read error becomes a Refuse inside, so an OSError that leaves
+        # this block (a write, or the flush when the file is closed) is the disk's.
+        try:
+            with dst:
+                while True:
+                    try:
+                        b = src.read(1 << 20)
+                    except READ_CORRUPT + READ_UNSUPPORTED as e:
+                        raise read_refusal(what, e)
+                    if not b:
+                        break
+                    dst.write(b)
+        except OSError as e:
+            raise Refuse(f"{what}: cannot be written: {e}")
+
+
 def unpack(archive, label, dest, wanted):
     """Unpacks the members of `archive` (a tar.xz or a zip) for which
     `wanted(relative path)` is true, below `dest`, after the top directory
@@ -653,7 +704,9 @@ def unpack(archive, label, dest, wanted):
     ends at and the directories it walks through are written (created) with
     it. The second pass writes exactly that set. After writing, every link is
     checked once more on the disk (strict: it must exist, and be inside the
-    tree). A corrupt member is refused naming the member."""
+    tree). A corrupt member is refused naming the member: "cannot be read"
+    when its data cannot be read, "cannot be written" when the disk refuses
+    it."""
     members = zip_members if archive.endswith(".zip") else tar_members
     top = None
     kinds = {}
@@ -745,22 +798,19 @@ def unpack(archive, label, dest, wanted):
         if rel not in need or kinds.get(rel) != kind:
             continue
         out = os.path.join(dest, *parts[1:])
+        what = f"{label}: member {ascii(raw)}"
         try:
             os.makedirs(os.path.dirname(out), exist_ok=True)
             if kind == "link":
                 os.symlink(target, out)
-            else:
-                with opener() as src, open(out, "wb") as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
-                os.chmod(out, 0o755 if mode & 0o111 else 0o644)
         except OSError as e:
-            raise Refuse(f"{label}: member {ascii(raw)}: cannot be written: {e}")
-        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, tarfile.TarError) as e:
-            raise Refuse(f"{label}: member {ascii(raw)}: cannot be read (the archive is corrupt): {e}")
-        except (NotImplementedError, RuntimeError) as e:
-            raise Refuse(
-                f"{label}: member {ascii(raw)}: cannot be read (encrypted or of an unsupported compression method): {e}"
-            )
+            raise Refuse(f"{what}: cannot be written: {e}")
+        if kind != "link":
+            copy_member(opener, out, what)
+            try:
+                os.chmod(out, 0o755 if mode & 0o111 else 0o644)
+            except OSError as e:
+                raise Refuse(f"{what}: cannot be written: {e}")
         if kind == "link":
             ex.links[rel] = target
         else:
