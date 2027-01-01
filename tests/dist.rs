@@ -6214,6 +6214,9 @@ fn ci_z3_refuses_a_wrong_size_or_sha256_before_it_opens_the_zip() {
 fn ci_z3_refuses_a_zip_without_exactly_one_regular_bin_z3_under_one_top() {
     for (zip, want) in [
         ("two-tops", "2 members named bin/z3"),
+        // One bin/z3, but the zip has a second top directory (the real zip
+        // has one).
+        ("other-top", "2 top directories ('a', 'b')"),
         ("twice", "2 members named bin/z3"),
         ("link", "not a regular file"),
         ("none", "no member TOP/bin/z3"),
@@ -6232,6 +6235,145 @@ fn ci_z3_refuses_a_zip_without_exactly_one_regular_bin_z3_under_one_top() {
         assert!(r.stdout.is_empty(), "{zip}: {}", r.stdout);
         assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
     }
+}
+
+#[test]
+fn ci_z3_refuses_a_damaged_member_by_name_without_a_traceback() {
+    // The zips fit their pins (size and SHA-256), so the damage is found only
+    // when the member is read: zlib.error, lzma.LZMAError and a name flagged
+    // UTF-8 that is not UTF-8.
+    for (zip, want) in [
+        ("corrupt-deflate", "invalid block type"),
+        ("corrupt-lzma", "LZMAError"),
+        ("bad-utf8-name", "UnicodeDecodeError"),
+    ] {
+        let c = Z3Case::new("z3-damaged");
+        // A z3 of an earlier run does not survive the refusal.
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run(zip, "");
+        assert_eq!(r.code, 1, "{zip}: {}{}", r.stdout, r.stderr);
+        assert!(
+            r.stderr.starts_with("ci-z3: refused: ")
+                && r.stderr.contains(&format!("{zip}.zip"))
+                && r.stderr.contains(want)
+                && !r.stderr.contains("Traceback"),
+            "{zip}: {}",
+            r.stderr
+        );
+        if zip != "bad-utf8-name" {
+            // The member is named; the bad name cannot be.
+            assert!(r.stderr.contains("bin/z3"), "{zip}: {}", r.stderr);
+        }
+        assert!(r.stdout.is_empty(), "{zip}: {}", r.stdout);
+        assert!(c.left().is_empty(), "{zip}: {:?}", c.left());
+    }
+}
+
+#[test]
+fn ci_z3_removes_an_older_solver_before_any_other_check_even_on_exit_2() {
+    let c = Z3Case::new("z3-old");
+    for (version, pins) in [
+        // A version that is malformed, one without a pin, and pins that
+        // cannot be read: all usage errors.
+        ("x.y", c.input("good.pins.toml")),
+        ("4.8.99", c.input("good.pins.toml")),
+        ("4.8.16", c.dir.join("absent.pins.toml")),
+        ("4.8.16", c.input("good.http.pins.toml")),
+    ] {
+        std::fs::create_dir_all(c.dest()).unwrap();
+        std::fs::write(c.dest().join("z3"), b"old").unwrap();
+        let r = c.run_with(version, &pins, &c.input("good.zip"));
+        assert_eq!(r.code, 2, "{version}: {}{}", r.stdout, r.stderr);
+        assert!(c.left().is_empty(), "{version}: {:?}", c.left());
+    }
+    // A directory named z3 is not removed: usage error, nothing deleted.
+    std::fs::create_dir_all(c.dest().join("z3")).unwrap();
+    let r = c.run("good", "");
+    assert_eq!(r.code, 2, "{}{}", r.stdout, r.stderr);
+    assert!(c.dest().join("z3").is_dir());
+}
+
+/// `make_z3_inputs.py download SCRIPT MODE DIR`: `run` of ci-z3.py with a fake
+/// opener, no network. Returns the lines (the solver's own `ci-z3:` line left
+/// out).
+fn z3_download(mode: &str) -> Vec<String> {
+    let dir = fresh(&format!("z3-dl-{mode}"));
+    let r = python(
+        Z3_HELPER,
+        &root(),
+        &[
+            "download",
+            root().join(Z3_SCRIPT).to_str().unwrap(),
+            mode,
+            dir.join("w").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{mode}: {}{}", r.stdout, r.stderr);
+    r.stdout
+        .lines()
+        .filter(|l| !l.starts_with("ci-z3: z3 "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn ci_z3_download_stops_at_the_size_plus_one_byte_and_leaves_nothing() {
+    // The pin says 10 bytes and the server never stops: 11 bytes are read,
+    // the size check refuses, and no temporary file is left.
+    assert_eq!(
+        z3_download("cap"),
+        [
+            "result: Refuse: the zip is 11 bytes, the pin says 10",
+            "opens: 1",
+            "served: 11",
+            "left: []",
+        ]
+    );
+}
+
+#[test]
+fn ci_z3_download_retries_three_times_from_the_start_and_cleans_up() {
+    // An error, then a reset after 5 bytes, then the whole zip: the third
+    // attempt wins, its file is the whole zip (the second one did not leave
+    // its 5 bytes in front).
+    assert_eq!(
+        z3_download("retry"),
+        ["result: ok", "opens: 3", "served: 5+zip", "left: ['z3']"]
+    );
+    // Three errors: refused, naming the url, and nothing is left.
+    let fail = z3_download("fail");
+    assert_eq!(fail.len(), 4, "{fail:?}");
+    assert!(
+        fail[0].starts_with("result: Refuse: the download of https://")
+            && fail[0].contains("failed"),
+        "{fail:?}"
+    );
+    assert_eq!(fail[1..], ["opens: 3", "served: 0", "left: []"]);
+    // Three resets in the middle of a body: the same, the partial file gone.
+    let mid = z3_download("midread");
+    assert!(
+        mid[0].starts_with("result: Refuse: the download of")
+            && mid[0].contains("connection reset"),
+        "{mid:?}"
+    );
+    assert_eq!(mid[1..], ["opens: 3", "served: 15", "left: []"]);
+}
+
+#[test]
+fn ci_z3_download_does_not_write_through_a_link_planted_at_the_temporary_name() {
+    // `.z3-download.part` is a link to a file of the tree: the link is
+    // removed and a new file made (O_EXCL, O_NOFOLLOW); the target is intact.
+    assert_eq!(
+        z3_download("symlink"),
+        [
+            "result: ok",
+            "opens: 1",
+            "served: 0+zip",
+            "left: ['z3']",
+            "victim: precious"
+        ]
+    );
 }
 
 #[test]
