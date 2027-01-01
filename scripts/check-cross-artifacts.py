@@ -961,7 +961,9 @@ def macho_debug_report(data):
         try:
             found = macho_debug_info(data[off : off + length])
         except Bad as e:
-            raise Bad(f"the {name} slice {e}")
+            # u32 raises a bare "truncated" for a read past the slice.
+            text = "is truncated" if str(e) == "truncated" else str(e)
+            raise Bad(f"the {name} slice {text}")
         report.append((name, macho_debug_text(*found), found != (0, None, [])))
     return report
 
@@ -1002,7 +1004,10 @@ def check_macho(path, arch, allowed=None, debug=False):
     try:
         report = macho_debug_report(read(path))
     except Bad as e:
-        if str(e) not in problems:
+        # A broken load command is reported once: when the shape check has
+        # already failed, the debug check's own words for it are dropped.
+        again = problems and "load command" in str(e)
+        if str(e) not in problems and not again:
             problems.append(str(e))
     measured = "; ".join(f"{name}: {text}" for name, text, _ in report) if report else None
     for name, text, dirty in report or ():
@@ -3137,6 +3142,18 @@ def self_test():
     struct.pack_into("<I", cut, at + 64, 9)
     got = macho_file("cirka", bytes(cut), debug=True)
     expect("macos debug: a segment with too many sections fails as malformed", "has a segment at" in got and "with 9 sections in a command of 152 bytes" in got, True)
+    bent = bytearray(exe(CPU_ARM64, cirka_text))
+    struct.pack_into("<I", bent, 20, 1 << 24)
+    got = macho_file("cirka", bytes(bent), debug=True)
+    expect("macos debug: a broken load command is reported once", got.count("load commands") == 1 and "debug information" not in got, True)
+    short = bytearray(fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
+    struct.pack_into(">I", short, 8 + 12, 8)
+    try:
+        macho_debug_report(bytes(short))
+        got = "no error"
+    except Bad as e:
+        got = str(e)
+    expect("macos debug: a slice cut below its header is truncated", got, "the x86_64 slice is truncated")
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, tables="none"), debug=True)
     expect("macos debug: no symbol table fails, with no measurement", got.count("LC_SYMTAB") >= 1 and "[measured" not in got, True)
     got = macho_file("cirka", exe(CPU_ARM64, cirka_text, minos=None, stabs=2), debug=True)

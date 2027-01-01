@@ -230,6 +230,13 @@ fn the_macos_build_is_universal2() {
     // the two binaries by the order they were built (BUG-0203).
     assert!(text.contains("for p in cirka achc; do"));
     assert!(!text.contains("-p cirka -p achc"));
+    // The shipped `cirka` is built without debug info (FEAT-0347 R5b2), and
+    // `achc` is not given the variable.
+    assert!(
+        text.contains("CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo zigbuild")
+            || text.contains("strip=CARGO_PROFILE_RELEASE_STRIP=debuginfo")
+    );
+    assert!(text.contains("if [ \"$p\" = cirka ]"));
 }
 
 /// The macOS runtime stage builds the four archives (two architectures,
