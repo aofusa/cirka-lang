@@ -3460,6 +3460,31 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         )),
         "{out}"
     );
+    // Every byte of the signature's range is accounted for (fix round 5):
+    // datasize widened to the end of a thin file, over 4 non-zero bytes after
+    // the SuperBlob (the review's forgery (a), in the fixtures' shape). The
+    // file is written as it is.
+    let mut widened = thin.clone();
+    let cmd = signature_command(&widened, 0, widened.len()).unwrap();
+    let wide = widened.len() - SIG_AT;
+    put32(&mut widened, cmd + 12, wide as u32);
+    widened[SIG_AT + 0x94..SIG_AT + 0x98].fill(0x55);
+    write_all(
+        &d,
+        &[("achc", macho_of("achc", &[CPU_ARM64], false, 2, true))],
+    );
+    std::fs::write(d.join("cirka"), &widened).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature has 4 non-zero bytes after its SuperBlob, \
+             from {:#x} to 0x1000 inside datasize (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("Traceback"), "{out}");
     // The self-test's cases.
     let script = read("scripts/check-cross-artifacts.py");
     for want in [
@@ -3499,6 +3524,20 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         "macos signature: a blob present whose slot is not listed",
         "macos signature: overlapping fat entries",
         "macos signature: overlapping fat entries of a dylib",
+        "macos signature: a segment command shorter than its shape",
+        "macos signature: non-zero bytes after the SuperBlob, inside datasize",
+        "macos signature: datasize widened over non-zero bytes after the SuperBlob",
+        "macos signature: a blob of type",
+        "macos signature: an empty 8-byte CMS wrapper passes",
+        "macos signature: a CMS wrapper longer than 8 bytes",
+        "blob with a wrong magic",
+        "macos signature: two overlapping blobs",
+        "macos signature: zero gaps between the blobs pass",
+        "macos signature: a non-zero gap between",
+        "macos signature: junk in a CodeDirectory",
+        "macos signature: an identifier with no NUL",
+        "macos signature: a team identifier that overlaps the slots",
+        "macos signature: a non-zero linkage",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
