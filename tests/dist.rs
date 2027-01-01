@@ -1128,6 +1128,16 @@ fn the_checker_fails_the_github_context_in_any_form_but_github_name() {
         ("github.*", "${{ join(github.*, ',') }}"),
         ("a bare github", "${{ github }}"),
         ("github.Token", "${{ GITHUB . Token }}"),
+        // A `}}` inside a string literal does not end the expression: GitHub
+        // ends it at the first `}}` outside one.
+        (
+            "a `}}` inside a string literal",
+            "${{ format('}}', toJSON(github)) }}",
+        ),
+        (
+            "a `}}` inside a literal with an escaped quote",
+            "${{ format('it''s }}', toJSON(github)) }}",
+        ),
     ] {
         assert_fails(name, &products_env(expr), "g-secrets-token");
     }
@@ -1148,7 +1158,11 @@ fn the_checker_fails_the_github_context_in_any_form_but_github_name() {
         "g-secrets-token",
     );
     // A name that is not the token passes, in any case and with spaces.
-    for expr in ["${{ github.repository }}", "${{ GITHUB . Event_Name }}"] {
+    for expr in [
+        "${{ github.repository }}",
+        "${{ GITHUB . Event_Name }}",
+        "${{ format('}}', github.repository) }}",
+    ] {
         let o = check_text(&products_env(expr));
         assert_eq!(o.code, 0, "{expr}\n{}{}", o.stdout, o.stderr);
     }

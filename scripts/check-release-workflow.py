@@ -86,7 +86,6 @@ NEED_TAG = "startsWith(github.ref,'refs/tags/cirkalang-v')"
 NEED_PUBLISH = "needs.plan.outputs.publish=='true'"
 SECRETS_RE = re.compile(r"\bsecrets\b", re.I)
 GITHUB_RE = re.compile(r"\bgithub\b(?:\s*\.\s*([A-Za-z_][A-Za-z0-9_-]*))?", re.I)
-EXPR_RE = re.compile(r"\$\{\{(.*?)(?:\}\}|$)", re.S)
 EXPR_KEYS = ("run", "shell", "working-directory")
 
 
@@ -335,6 +334,29 @@ def strings(node):
         yield node
 
 
+def expressions(text):
+    """The text of each `${{ }}` in text, found as GitHub finds them: an
+    expression ends at the first `}}` outside a string literal, where each `'`
+    opens or closes one (the escape `''` inside a literal toggles twice, so it
+    stays inside), and one that does not end runs to the end of the text."""
+    out = []
+    i = text.find("${{")
+    while i >= 0:
+        start = k = i + 3
+        end = len(text)
+        in_string = False
+        while k < len(text):
+            if text[k] == "'":
+                in_string = not in_string
+            elif not in_string and text.startswith("}}", k):
+                end = k
+                break
+            k += 1
+        out.append(text[start:end])
+        i = text.find("${{", end + 2) if end < len(text) else -1
+    return out
+
+
 def github_misuse(node):
     """The expressions below node that use the `github` context other than
     as `github.<name>` with <name> not `token`: an index, `github.*`, a bare
@@ -345,13 +367,13 @@ def github_misuse(node):
     def scan(n, key):
         if isinstance(n, dict):
             for k, v in n.items():
-                exprs.extend(m.group(1) for m in EXPR_RE.finditer(k))
+                exprs.extend(expressions(k))
                 scan(v, k)
         elif isinstance(n, list):
             for v in n:
                 scan(v, key)
         elif isinstance(n, str):
-            exprs.extend(m.group(1) for m in EXPR_RE.finditer(n))
+            exprs.extend(expressions(n))
             if key == "if":
                 exprs.append(n)
 
