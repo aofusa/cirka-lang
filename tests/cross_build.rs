@@ -231,12 +231,23 @@ fn the_macos_build_is_universal2() {
     assert!(text.contains("for p in cirka achc; do"));
     assert!(!text.contains("-p cirka -p achc"));
     // The shipped `cirka` is built without debug info (FEAT-0347 R5b2), and
-    // `achc` is not given the variable.
-    assert!(
-        text.contains("CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo zigbuild")
-            || text.contains("strip=CARGO_PROFILE_RELEASE_STRIP=debuginfo")
+    // `achc` is not given the variable: the one line outside comments that
+    // names it sets it in the `cirka` branch only, and the build takes it
+    // through `env $strip`.
+    let sets: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && l.contains("CARGO_PROFILE_RELEASE_STRIP"))
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            "if [ \"$p\" = cirka ]; then strip=CARGO_PROFILE_RELEASE_STRIP=debuginfo; else strip=; fi; \\"
+        ]
     );
-    assert!(text.contains("if [ \"$p\" = cirka ]"));
+    assert!(text.contains(
+        "env $strip cargo zigbuild --release --locked --target universal2-apple-darwin -p \"$p\""
+    ));
 }
 
 /// The macOS runtime stage builds the four archives (two architectures,
@@ -2998,9 +3009,10 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
 }
 
 /// The shipped `cirka` carries no debug information in any slice
-/// (FEAT-0347, R5b2): the macOS build has no `strip=debuginfo`, and a
-/// debug map (nlist entries with an N_STAB bit in `n_type`), a `__DWARF`
-/// segment or a `__debug_` section would ship with it. The measurement of
+/// (FEAT-0347, R5b2): the macOS `cirka` is built with `strip=debuginfo`, and
+/// the check guards that the strip took effect, against a debug map (nlist
+/// entries with an N_STAB bit in `n_type`), a `__DWARF` segment and a
+/// `__debug_` section. The measurement of
 /// every slice is printed, on the `ok` line and on the `FAIL` line; `achc` is
 /// not held to it (the self-test builds the other two shapes).
 #[test]

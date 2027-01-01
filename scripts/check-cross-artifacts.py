@@ -984,14 +984,23 @@ def program_problem(name, cpu, piece):
     return None
 
 
+def load_command_again(problems, text):
+    """A broken load command is reported once: the debug check's words for
+    it (`text`) are dropped when the shape check has already reported a
+    load-command problem (one of `problems`). Any other problem of the shape
+    check keeps them, as it says nothing about the load commands."""
+    return "load command" in text and any("load command" in p for p in problems)
+
+
 def check_macho(path, arch, allowed=None, debug=False):
     """`allowed`: the names a slice may leave undefined (default: the list
     [`COMPILER_SYMBOLS`]). `debug`: the file is the shipped `cirka`, which
     must carry no debug information in any slice (FEAT-0347, R5b2: the
-    release profile has `debug = 1`, and the build has no `strip=debuginfo`
-    for macOS). Then every problem is reported, with the measurement of each
-    slice, which is printed whatever else failed, as R4's Linux check prints
-    its GLIBC maxima."""
+    release profile has `debug = 1`; the macOS `cirka` is built with
+    `strip=debuginfo`, and this check guards that the strip took effect).
+    Then every problem is reported, with the measurement of each slice, which
+    is printed whatever else failed, as R4's Linux check prints its GLIBC
+    maxima."""
     if not debug:
         return check_macho_shape(path, arch, allowed)
     problems = []
@@ -1004,10 +1013,7 @@ def check_macho(path, arch, allowed=None, debug=False):
     try:
         report = macho_debug_report(read(path))
     except Bad as e:
-        # A broken load command is reported once: when the shape check has
-        # already failed, the debug check's own words for it are dropped.
-        again = problems and "load command" in str(e)
-        if str(e) not in problems and not again:
+        if str(e) not in problems and not load_command_again(problems, str(e)):
             problems.append(str(e))
     measured = "; ".join(f"{name}: {text}" for name, text, _ in report) if report else None
     for name, text, dirty in report or ():
@@ -3146,6 +3152,13 @@ def self_test():
     struct.pack_into("<I", bent, 20, 1 << 24)
     got = macho_file("cirka", bytes(bent), debug=True)
     expect("macos debug: a broken load command is reported once", got.count("load commands") == 1 and "debug information" not in got, True)
+    shape_lc = "slice at 0x0: the load commands end after the file"
+    debug_lc = "the arm64 slice has load commands that end after the slice"
+    unsigned = "the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not run unsigned code"
+    expect("macos debug: a load-command problem the shape check reported is dropped", load_command_again([shape_lc], debug_lc), True)
+    expect("macos debug: a load-command problem after another shape problem is kept", load_command_again([unsigned], debug_lc), False)
+    expect("macos debug: a load-command problem with no shape problem is kept", load_command_again([], debug_lc), False)
+    expect("macos debug: another debug problem is kept", load_command_again([shape_lc], "the arm64 slice is truncated"), False)
     short = bytearray(fat([(CPU_X86_64, exe(CPU_X86_64, cirka_text)), (CPU_ARM64, exe(CPU_ARM64, cirka_text))], False))
     struct.pack_into(">I", short, 8 + 12, 8)
     try:
