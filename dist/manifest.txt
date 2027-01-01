@@ -1,0 +1,401 @@
+# dist/manifest.txt: the paths that each archive of a Release may hold (check 1 of
+# scripts/dist-scan.py; docs/design/23-distribution.md section 10.5). The scan fails
+# every file and every symlink of the unpacked archive that no line of the section of
+# its kind allows.
+#
+# Format (the docstring of scripts/dist-scan.py): sections [linux], [windows] and
+# [macos], one per archive; a line that starts with `#` and a blank line are ignored;
+# every other line is one whole pattern, a path below the archive's top directory.
+# `*` matches within one path component and a final `/**` matches everything below a
+# directory; there is no other wildcard. The scan reads only the section of --kind.
+# The sections [light] and [full] (the two Docker images) come with FEAT-0348.
+#
+# The rule (FEAT-0347 R7b2): every file and every link of the archive has one line, its
+# exact path, with two exceptions, each a `/**` line:
+#   lib/cirka/sysroot/macos/MacOSX11.3.sdk/**   (linux and macos) the Open SDK tree:
+#       check 4b checks each entry below it against dist/open-sdk.files.sha256 and
+#       dist/open-sdk.symlinks;
+#   lib/cirkalang/<root>/**                     (all three) the standard library's
+#       sources, one line for each root of lib_roots() of crates/cirka (a test of
+#       tests/dist.rs checks the roots).
+# Everything else is exact: the licence texts (the Open SDK's and Rust's too), the
+# links of libexec/llvm/bin/, the runtimes, the examples. No other line has a `*`.
+# Within a section the lines are sorted by byte value.
+#
+# The [windows] section allows libexec/z3.exe, share/licenses/z3/LICENSE.txt and
+# share/licenses/z3/PATCHES.txt, which may be absent: when z3 for Windows is not built
+# (the skip path, `ci-z3-windows: skip`), the Windows archive has none of the three.
+# Check 1 allows a path; it never requires one.
+#
+# Kept by hand, never generated: a manifest made from the archives would allow
+# whatever they hold. A change to what the archives hold changes this file in the
+# same commit; the strict scan of the `dist` job (ci.yml) fails on a file that no
+# line allows, and the review reads the diff.
+
+[linux]
+README.txt
+bin/cirka
+lib/cirka/include/cirka_lib.h
+lib/cirka/rt/aarch64-apple-darwin/debug/libcirka_rt.a
+lib/cirka/rt/aarch64-apple-darwin/libcirka_rt.a
+lib/cirka/rt/x86_64-apple-darwin/debug/libcirka_rt.a
+lib/cirka/rt/x86_64-apple-darwin/libcirka_rt.a
+lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib
+lib/cirka/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib
+lib/cirka/rt/x86_64-unknown-linux-gnu/debug/libcirka_rt.a
+lib/cirka/rt/x86_64-unknown-linux-gnu/libcirka_rt.a
+lib/cirka/rt/x86_64-unknown-linux-gnu/pic-debug/libcirka_rt.a
+lib/cirka/rt/x86_64-unknown-linux-gnu/pic/libcirka_rt.a
+lib/cirka/sysroot/macos/MacOSX11.3.sdk/**
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crt2.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtbegin.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtend.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libadvapi32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libbcrypt.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libkernel32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingw32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingwex.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmoldname.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libshell32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libucrt.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libuser32.a
+lib/cirkalang/core/**
+lib/cirkalang/game/**
+lib/cirkalang/gui/**
+lib/cirkalang/linalg/**
+lib/cirkalang/std/**
+lib/cirkalang/vulkan/**
+libexec/llvm/bin/clang
+libexec/llvm/bin/clang-23
+libexec/llvm/bin/ld.lld
+libexec/llvm/bin/ld64.lld
+libexec/llvm/bin/lld
+libexec/llvm/bin/llvm-ar
+libexec/llvm/bin/llvm-nm
+libexec/llvm/bin/llvm-objcopy
+libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+libexec/llvm/lib/libLLVM.so.23.1
+libexec/llvm/lib/libclang-cpp.so.23.1
+libexec/z3
+share/examples/hello.cirka
+share/examples/hello.stdout
+share/examples/proof.cirka
+share/examples/proof.stdout
+share/examples/words.cirka
+share/examples/words.stdout
+share/licenses/cirka/LICENSE-APACHE
+share/licenses/cirka/LICENSE-MIT
+share/licenses/llvm-project/clang/LICENSE.TXT
+share/licenses/llvm-project/compiler-rt/LICENSE.TXT
+share/licenses/llvm-project/libunwind/LICENSE.TXT
+share/licenses/llvm-project/lld/LICENSE.TXT
+share/licenses/llvm-project/llvm/LICENSE.TXT
+share/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt
+share/licenses/mingw-w64/COPYING.MinGW-w64-runtime.txt
+share/licenses/mingw-w64/DISCLAIMER
+share/licenses/mingw-w64/DISCLAIMER.PD
+share/licenses/mingw-w64/head-of-stdio-mingw_pformat.c.txt
+share/licenses/mingw-w64/head-of-stdio-strtok_r.c.txt
+share/licenses/open-sdk/ADDED.txt
+share/licenses/open-sdk/AvailabilityVersions/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/AvailabilityVersions/NOTICE-from-Availability.h.txt
+share/licenses/open-sdk/CF/APPLE_LICENSE
+share/licenses/open-sdk/CarbonHeaders/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/CommonCrypto/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/DiskArbitration/APPLE_LICENSE
+share/licenses/open-sdk/IOBDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOCDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IODVDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOGraphics/APPLE_LICENSE
+share/licenses/open-sdk/IOGraphics/APPLE_LICENSE-1.1 (APSL 1.1, from Libinfo)
+share/licenses/open-sdk/IOHIDFamily/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/IOHIDFamily/NOTICE-from-IOHIDKeys.h.txt
+share/licenses/open-sdk/IOKitUser/APPLE_LICENSE
+share/licenses/open-sdk/IOSerialFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOUSBFamily/APPLE_LICENSE
+share/licenses/open-sdk/LICENSE
+share/licenses/open-sdk/LICENSES.md
+share/licenses/open-sdk/LLVM-libc++/LICENSE.TXT
+share/licenses/open-sdk/LLVM-libc++abi/LICENSE.TXT
+share/licenses/open-sdk/Libc/APPLE_LICENSE
+share/licenses/open-sdk/Libinfo/APPLE_LICENSE
+share/licenses/open-sdk/Libm/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/Libm/NOTICE-from-math.h.txt
+share/licenses/open-sdk/Libnotify/APPLE_LICENSE
+share/licenses/open-sdk/Libsystem/APPLE_LICENSE
+share/licenses/open-sdk/OpenGL-Registry/LICENSE-Apache-2.0.txt
+share/licenses/open-sdk/OpenGL-Registry/NOTICE.txt
+share/licenses/open-sdk/OpenPAM/LICENSE
+share/licenses/open-sdk/README.LICENSE.txt
+share/licenses/open-sdk/README.txt
+share/licenses/open-sdk/SOURCE-OFFER.txt
+share/licenses/open-sdk/Security/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/Security/NOTICE-from-Security.h.txt
+share/licenses/open-sdk/architecture/APPLE_LICENSE
+share/licenses/open-sdk/bootstrap_cmds/APPLE_LICENSE
+share/licenses/open-sdk/bzip2/LICENSE
+share/licenses/open-sdk/cctools/APPLE_LICENSE
+share/licenses/open-sdk/configd/APPLE_LICENSE
+share/licenses/open-sdk/copyfile/APPLE_LICENSE
+share/licenses/open-sdk/curl/COPYING
+share/licenses/open-sdk/dyld/APPLE_LICENSE
+share/licenses/open-sdk/expat/COPYING
+share/licenses/open-sdk/launchd/LICENSE-Apache-2.0.txt
+share/licenses/open-sdk/launchd/NOTICE-from-launch.h.txt
+share/licenses/open-sdk/libarchive/COPYING
+share/licenses/open-sdk/libclosure/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libclosure/NOTICE-from-Block.h.txt
+share/licenses/open-sdk/libdispatch/LICENSE
+share/licenses/open-sdk/libedit/NOTICE-from-histedit.h.txt
+share/licenses/open-sdk/libffi/LICENSE
+share/licenses/open-sdk/libiconv/COPYING.LIB
+share/licenses/open-sdk/libiconv/head-of-iconv.h.txt
+share/licenses/open-sdk/libiconv/head-of-libcharset.h.txt
+share/licenses/open-sdk/libiconv/head-of-localcharset.h.txt
+share/licenses/open-sdk/libmalloc/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libmalloc/NOTICE-from-malloc.h.txt
+share/licenses/open-sdk/libpcap/LICENSE
+share/licenses/open-sdk/libplatform/LICENSE
+share/licenses/open-sdk/libpthread/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libpthread/NOTICE-from-pthread.h.txt
+share/licenses/open-sdk/libresolv/APPLE_LICENSE
+share/licenses/open-sdk/libunwind/LICENSE.TXT
+share/licenses/open-sdk/libutil/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libutil/NOTICE-from-libutil.h.txt
+share/licenses/open-sdk/libxml2/Copyright
+share/licenses/open-sdk/libxslt/Copyright
+share/licenses/open-sdk/mDNSResponder/LICENSE
+share/licenses/open-sdk/ncurses/head-of-curses.h.in.txt
+share/licenses/open-sdk/objc4/APPLE_LICENSE
+share/licenses/open-sdk/own-files-0BSD/LICENSE.txt
+share/licenses/open-sdk/removefile/LICENSE
+share/licenses/open-sdk/sqlite/NOTICE.txt
+share/licenses/open-sdk/swift-corelibs-foundation/LICENSE.txt
+share/licenses/open-sdk/syslog/APPLE_LICENSE
+share/licenses/open-sdk/xnu/APPLE_LICENSE
+share/licenses/open-sdk/xz/COPYING
+share/licenses/open-sdk/zlib/NOTICE-from-zlib.h.txt
+share/licenses/rust/COPYRIGHT-library.html
+share/licenses/rust/licenses/Apache-2.0.txt
+share/licenses/rust/licenses/BSD-2-Clause.txt
+share/licenses/rust/licenses/CC-BY-SA-4.0.txt
+share/licenses/rust/licenses/GCC-exception-3.1.txt
+share/licenses/rust/licenses/GPL-2.0-only.txt
+share/licenses/rust/licenses/GPL-3.0-or-later.txt
+share/licenses/rust/licenses/ISC.txt
+share/licenses/rust/licenses/LLVM-exception.txt
+share/licenses/rust/licenses/MIT.txt
+share/licenses/rust/licenses/NCSA.txt
+share/licenses/rust/licenses/OFL-1.1.txt
+share/licenses/rust/licenses/Unicode-3.0.txt
+share/licenses/z3/LICENSE.txt
+
+[windows]
+README.txt
+bin/cirka.exe
+lib/cirka/include/cirka_lib.h
+lib/cirka/rt/x86_64-pc-windows-msvc/cirka_rt.lib
+lib/cirka/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crt2.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtbegin.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtend.o
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libadvapi32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libbcrypt.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libkernel32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingw32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingwex.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmoldname.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libshell32.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libucrt.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a
+lib/cirka/sysroot/x86_64-w64-mingw32/lib/libuser32.a
+lib/cirkalang/core/**
+lib/cirkalang/game/**
+lib/cirkalang/gui/**
+lib/cirkalang/linalg/**
+lib/cirkalang/std/**
+lib/cirkalang/vulkan/**
+libexec/llvm/bin/clang-23.exe
+libexec/llvm/bin/clang.exe
+libexec/llvm/bin/ld.lld.exe
+libexec/llvm/bin/libLLVM-23.dll
+libexec/llvm/bin/libc++.dll
+libexec/llvm/bin/libclang-cpp.dll
+libexec/llvm/bin/libunwind.dll
+libexec/llvm/bin/llvm-ar.exe
+libexec/llvm/bin/llvm-nm.exe
+libexec/llvm/bin/llvm-objcopy.exe
+libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+libexec/z3.exe
+share/examples/hello.cirka
+share/examples/hello.stdout
+share/examples/proof.cirka
+share/examples/proof.stdout
+share/examples/words.cirka
+share/examples/words.stdout
+share/licenses/cirka/LICENSE-APACHE
+share/licenses/cirka/LICENSE-MIT
+share/licenses/llvm-project/clang/LICENSE.TXT
+share/licenses/llvm-project/compiler-rt/LICENSE.TXT
+share/licenses/llvm-project/libcxx/LICENSE.TXT
+share/licenses/llvm-project/libcxxabi/LICENSE.TXT
+share/licenses/llvm-project/libunwind/LICENSE.TXT
+share/licenses/llvm-project/lld/LICENSE.TXT
+share/licenses/llvm-project/llvm/LICENSE.TXT
+share/licenses/mingw-w64/CHANGE-NOTICE-libmingwex.a.txt
+share/licenses/mingw-w64/COPYING.MinGW-w64-runtime.txt
+share/licenses/mingw-w64/DISCLAIMER
+share/licenses/mingw-w64/DISCLAIMER.PD
+share/licenses/mingw-w64/head-of-stdio-mingw_pformat.c.txt
+share/licenses/mingw-w64/head-of-stdio-strtok_r.c.txt
+share/licenses/rust/COPYRIGHT-library.html
+share/licenses/rust/licenses/Apache-2.0.txt
+share/licenses/rust/licenses/BSD-2-Clause.txt
+share/licenses/rust/licenses/CC-BY-SA-4.0.txt
+share/licenses/rust/licenses/GCC-exception-3.1.txt
+share/licenses/rust/licenses/GPL-2.0-only.txt
+share/licenses/rust/licenses/GPL-3.0-or-later.txt
+share/licenses/rust/licenses/ISC.txt
+share/licenses/rust/licenses/LLVM-exception.txt
+share/licenses/rust/licenses/MIT.txt
+share/licenses/rust/licenses/NCSA.txt
+share/licenses/rust/licenses/OFL-1.1.txt
+share/licenses/rust/licenses/Unicode-3.0.txt
+share/licenses/z3/LICENSE.txt
+share/licenses/z3/PATCHES.txt
+
+[macos]
+README.txt
+bin/cirka
+lib/cirka/include/cirka_lib.h
+lib/cirka/rt/aarch64-apple-darwin/debug/libcirka_rt.a
+lib/cirka/rt/aarch64-apple-darwin/libcirka_rt.a
+lib/cirka/rt/x86_64-apple-darwin/debug/libcirka_rt.a
+lib/cirka/rt/x86_64-apple-darwin/libcirka_rt.a
+lib/cirka/sysroot/macos/MacOSX11.3.sdk/**
+lib/cirkalang/core/**
+lib/cirkalang/game/**
+lib/cirkalang/gui/**
+lib/cirkalang/linalg/**
+lib/cirkalang/std/**
+lib/cirkalang/vulkan/**
+libexec/llvm/bin/clang
+libexec/llvm/bin/clang-23
+libexec/llvm/bin/ld.lld
+libexec/llvm/bin/ld64.lld
+libexec/llvm/bin/lld
+libexec/llvm/bin/llvm-ar
+libexec/llvm/bin/llvm-nm
+libexec/llvm/bin/llvm-objcopy
+libexec/llvm/lib/libLLVM.23.1.dylib
+libexec/llvm/lib/libclang-cpp.23.1.dylib
+libexec/z3
+share/examples/hello.cirka
+share/examples/hello.stdout
+share/examples/proof.cirka
+share/examples/proof.stdout
+share/examples/words.cirka
+share/examples/words.stdout
+share/licenses/cirka/LICENSE-APACHE
+share/licenses/cirka/LICENSE-MIT
+share/licenses/llvm-project/clang/LICENSE.TXT
+share/licenses/llvm-project/lld/LICENSE.TXT
+share/licenses/llvm-project/llvm/LICENSE.TXT
+share/licenses/open-sdk/ADDED.txt
+share/licenses/open-sdk/AvailabilityVersions/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/AvailabilityVersions/NOTICE-from-Availability.h.txt
+share/licenses/open-sdk/CF/APPLE_LICENSE
+share/licenses/open-sdk/CarbonHeaders/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/CommonCrypto/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/DiskArbitration/APPLE_LICENSE
+share/licenses/open-sdk/IOBDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOCDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IODVDStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOGraphics/APPLE_LICENSE
+share/licenses/open-sdk/IOGraphics/APPLE_LICENSE-1.1 (APSL 1.1, from Libinfo)
+share/licenses/open-sdk/IOHIDFamily/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/IOHIDFamily/NOTICE-from-IOHIDKeys.h.txt
+share/licenses/open-sdk/IOKitUser/APPLE_LICENSE
+share/licenses/open-sdk/IOSerialFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOStorageFamily/APPLE_LICENSE
+share/licenses/open-sdk/IOUSBFamily/APPLE_LICENSE
+share/licenses/open-sdk/LICENSE
+share/licenses/open-sdk/LICENSES.md
+share/licenses/open-sdk/LLVM-libc++/LICENSE.TXT
+share/licenses/open-sdk/LLVM-libc++abi/LICENSE.TXT
+share/licenses/open-sdk/Libc/APPLE_LICENSE
+share/licenses/open-sdk/Libinfo/APPLE_LICENSE
+share/licenses/open-sdk/Libm/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/Libm/NOTICE-from-math.h.txt
+share/licenses/open-sdk/Libnotify/APPLE_LICENSE
+share/licenses/open-sdk/Libsystem/APPLE_LICENSE
+share/licenses/open-sdk/OpenGL-Registry/LICENSE-Apache-2.0.txt
+share/licenses/open-sdk/OpenGL-Registry/NOTICE.txt
+share/licenses/open-sdk/OpenPAM/LICENSE
+share/licenses/open-sdk/README.LICENSE.txt
+share/licenses/open-sdk/README.txt
+share/licenses/open-sdk/SOURCE-OFFER.txt
+share/licenses/open-sdk/Security/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/Security/NOTICE-from-Security.h.txt
+share/licenses/open-sdk/architecture/APPLE_LICENSE
+share/licenses/open-sdk/bootstrap_cmds/APPLE_LICENSE
+share/licenses/open-sdk/bzip2/LICENSE
+share/licenses/open-sdk/cctools/APPLE_LICENSE
+share/licenses/open-sdk/configd/APPLE_LICENSE
+share/licenses/open-sdk/copyfile/APPLE_LICENSE
+share/licenses/open-sdk/curl/COPYING
+share/licenses/open-sdk/dyld/APPLE_LICENSE
+share/licenses/open-sdk/expat/COPYING
+share/licenses/open-sdk/launchd/LICENSE-Apache-2.0.txt
+share/licenses/open-sdk/launchd/NOTICE-from-launch.h.txt
+share/licenses/open-sdk/libarchive/COPYING
+share/licenses/open-sdk/libclosure/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libclosure/NOTICE-from-Block.h.txt
+share/licenses/open-sdk/libdispatch/LICENSE
+share/licenses/open-sdk/libedit/NOTICE-from-histedit.h.txt
+share/licenses/open-sdk/libffi/LICENSE
+share/licenses/open-sdk/libiconv/COPYING.LIB
+share/licenses/open-sdk/libiconv/head-of-iconv.h.txt
+share/licenses/open-sdk/libiconv/head-of-libcharset.h.txt
+share/licenses/open-sdk/libiconv/head-of-localcharset.h.txt
+share/licenses/open-sdk/libmalloc/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libmalloc/NOTICE-from-malloc.h.txt
+share/licenses/open-sdk/libpcap/LICENSE
+share/licenses/open-sdk/libplatform/LICENSE
+share/licenses/open-sdk/libpthread/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libpthread/NOTICE-from-pthread.h.txt
+share/licenses/open-sdk/libresolv/APPLE_LICENSE
+share/licenses/open-sdk/libunwind/LICENSE.TXT
+share/licenses/open-sdk/libutil/APPLE_LICENSE (APSL 2.0, from xnu)
+share/licenses/open-sdk/libutil/NOTICE-from-libutil.h.txt
+share/licenses/open-sdk/libxml2/Copyright
+share/licenses/open-sdk/libxslt/Copyright
+share/licenses/open-sdk/mDNSResponder/LICENSE
+share/licenses/open-sdk/ncurses/head-of-curses.h.in.txt
+share/licenses/open-sdk/objc4/APPLE_LICENSE
+share/licenses/open-sdk/own-files-0BSD/LICENSE.txt
+share/licenses/open-sdk/removefile/LICENSE
+share/licenses/open-sdk/sqlite/NOTICE.txt
+share/licenses/open-sdk/swift-corelibs-foundation/LICENSE.txt
+share/licenses/open-sdk/syslog/APPLE_LICENSE
+share/licenses/open-sdk/xnu/APPLE_LICENSE
+share/licenses/open-sdk/xz/COPYING
+share/licenses/open-sdk/zlib/NOTICE-from-zlib.h.txt
+share/licenses/rust/COPYRIGHT-library.html
+share/licenses/rust/licenses/Apache-2.0.txt
+share/licenses/rust/licenses/BSD-2-Clause.txt
+share/licenses/rust/licenses/CC-BY-SA-4.0.txt
+share/licenses/rust/licenses/GCC-exception-3.1.txt
+share/licenses/rust/licenses/GPL-2.0-only.txt
+share/licenses/rust/licenses/GPL-3.0-or-later.txt
+share/licenses/rust/licenses/ISC.txt
+share/licenses/rust/licenses/LLVM-exception.txt
+share/licenses/rust/licenses/MIT.txt
+share/licenses/rust/licenses/NCSA.txt
+share/licenses/rust/licenses/OFL-1.1.txt
+share/licenses/rust/licenses/Unicode-3.0.txt
+share/licenses/z3/LICENSE.txt
+share/licenses/zig/LICENSE
+share/licenses/zig/musl-COPYRIGHT

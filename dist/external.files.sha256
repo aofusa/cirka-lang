@@ -1,0 +1,73 @@
+# dist/external.files.sha256: the files that the archives of a Release take
+# unchanged from the pinned llvm-mingw releases (dist/pins.toml [llvm-mingw]), one
+# section per archive, as `sha256sum` prints them (the SHA-256, two spaces, the path
+# below the archive's top directory). scripts/dist-scan.py checks each listed file
+# by its hash only, and fails a listed path that the tree lacks (check 3;
+# docs/design/23-distribution.md section 10.5).
+#
+# Made by `scripts/dist-archive.py --external-out FILE` from the bytes that it wrote
+# into the archives: the tool, lib and builtins files of dist/llvm-tools.txt, and the
+# files of the mingw sysroot (scripts/build-mingw-layout.sh --sysroot-only;
+# the mingwex library without its 10 Cephes members). It never lists the products, the
+# licence texts, README.txt, the examples, z3, the Open SDK or links.
+#
+# Do not edit it by hand. FEAT-0347 R7b2 commits it from the `dist-external`
+# artifact of the `dist` job of a CI run (ci.yml), made from the real pinned files.
+
+[linux]
+be3356a725caab7a8035a58c1a2fae7812661be9c836d4d31fb45d0e5a060b8d  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crt2.o
+bf507c3b4d50ad794b11dac71f81eb0acab8ff0b460059e00c748f325484474f  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtbegin.o
+917a3d48539586a6f1e53660789c1a6be30450d9964e8311ad7125c8b4627513  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtend.o
+25af7787cd9a365f6485900f0f39ce42b40e90561e41843e3e13cb77a5273270  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libadvapi32.a
+6f6c23b3f46ee45e56bea34d6574a9e9f709c1330c02be947e3269dcb43ba20b  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libbcrypt.a
+8456dab9d9262b5d50359da732fd7b82c80bf213bada3bc0c6e9d30b04a93d43  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libkernel32.a
+bb81cb1f37adecf89bd27932ba5f032c9a4cb2eb6e81c2aaee7131ed7c53edce  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingw32.a
+7de651598789d8a76c859e2a5a5f76c9ff399774f2ad6736e3b146d6759e011e  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingwex.a
+35f15248b40f8be91f262c62055c3d502e636671367d57b0916741c48324d20d  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmoldname.a
+c4fb21a0f0afc9a70e0ad52be7392b7096dd05e04867e0184e8f4932cd6542f3  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libshell32.a
+55e5a0ed31e0664e8e9076466b98255b531d4adcb117ff84bbaae6dfcc6d2e0e  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libucrt.a
+deac298170a7fd32b0421244143f76f87fc2520c0574510a78c863695ca181d8  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a
+6b2bea0a02e6a95bcbb684ff4ede16a4a51c8bd0a55e7e15b81255c4467190bb  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libuser32.a
+e776f194247fcb4e9c2b462f58bb3677bc9c4d38ffefbf2f26745c07141bdb97  libexec/llvm/bin/clang-23
+34ff5dd1c4322b23ac9c87c60ae7ab37e4a0dbcb46de598f2722fa0b83f1215c  libexec/llvm/bin/lld
+139ac1d7fef4a794e18f112519a01be1896d9590d850f8dad75845e74880ed05  libexec/llvm/bin/llvm-ar
+784615223f2e84f25bdeac6dc91acc4836ff254504f1cfc08773a304348a5323  libexec/llvm/bin/llvm-nm
+44bed285db61a29682bd01e4173af75e99683296e332ce2f42db0705438ff19b  libexec/llvm/bin/llvm-objcopy
+6e704ccb52db1994fe4d8df72cfb7c6664556002156b6f16c459a9b4a92f2061  libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+fe33caf8183f03ef3ad10ee0e7bb5ae69e945a239c5c1e92ebe36b70603e843b  libexec/llvm/lib/libLLVM.so.23.1
+39af0177432642393848b2f2b155f624d35e84e07712ea71d83bdde294f443b8  libexec/llvm/lib/libclang-cpp.so.23.1
+
+[windows]
+be3356a725caab7a8035a58c1a2fae7812661be9c836d4d31fb45d0e5a060b8d  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crt2.o
+bf507c3b4d50ad794b11dac71f81eb0acab8ff0b460059e00c748f325484474f  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtbegin.o
+917a3d48539586a6f1e53660789c1a6be30450d9964e8311ad7125c8b4627513  lib/cirka/sysroot/x86_64-w64-mingw32/lib/crtend.o
+25af7787cd9a365f6485900f0f39ce42b40e90561e41843e3e13cb77a5273270  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libadvapi32.a
+6f6c23b3f46ee45e56bea34d6574a9e9f709c1330c02be947e3269dcb43ba20b  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libbcrypt.a
+8456dab9d9262b5d50359da732fd7b82c80bf213bada3bc0c6e9d30b04a93d43  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libkernel32.a
+bb81cb1f37adecf89bd27932ba5f032c9a4cb2eb6e81c2aaee7131ed7c53edce  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingw32.a
+7de651598789d8a76c859e2a5a5f76c9ff399774f2ad6736e3b146d6759e011e  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmingwex.a
+35f15248b40f8be91f262c62055c3d502e636671367d57b0916741c48324d20d  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libmoldname.a
+c4fb21a0f0afc9a70e0ad52be7392b7096dd05e04867e0184e8f4932cd6542f3  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libshell32.a
+55e5a0ed31e0664e8e9076466b98255b531d4adcb117ff84bbaae6dfcc6d2e0e  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libucrt.a
+deac298170a7fd32b0421244143f76f87fc2520c0574510a78c863695ca181d8  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libunwind.a
+6b2bea0a02e6a95bcbb684ff4ede16a4a51c8bd0a55e7e15b81255c4467190bb  lib/cirka/sysroot/x86_64-w64-mingw32/lib/libuser32.a
+a4cbc13de7573d93b71678986e49252aaf70708170d18e88fee72ac1654da6b5  libexec/llvm/bin/clang-23.exe
+40c541726fcbe8ebb78f54f13c0a5303b82ce20d0b192ab18a6034444ef852ed  libexec/llvm/bin/clang.exe
+73c5c9d58756c7c7a1673c5f4280f1226fafc4bbecf8e3503095e4f195e8b38e  libexec/llvm/bin/ld.lld.exe
+0d45b741eb009db0d478f3f841de6c43db01f3a3b0cecd1f08091ceccc6961ad  libexec/llvm/bin/libLLVM-23.dll
+fc83b65b85a968cb94d0286ded745684281cac76b3974bfe305fa06fcd1508c1  libexec/llvm/bin/libc++.dll
+e1e539423f9d29467aa3b163e3381b221165262f60686a9352e031e228d30f05  libexec/llvm/bin/libclang-cpp.dll
+5ae61366d91c00382d6062f50c341f727fb7ca910fd1c72c3cc1d8423db15fb5  libexec/llvm/bin/libunwind.dll
+e1d2f9a18326eac46b20443f47f0d8ec731e5461d77d05efb6321d6d7816f2c1  libexec/llvm/bin/llvm-ar.exe
+6af7d3cdf6368de52c759be27ee3ec2dfbf493c2f8eac61adb414d0f6ca45071  libexec/llvm/bin/llvm-nm.exe
+2836cb6fb17e56baf42f3b032e717e2ba6724d20404ba18c0efcba4c065f8c1c  libexec/llvm/bin/llvm-objcopy.exe
+6e704ccb52db1994fe4d8df72cfb7c6664556002156b6f16c459a9b4a92f2061  libexec/llvm/lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+
+[macos]
+d63ccd1a8d3215b564e6aee897b5597e39ab87d8efd2addf0b76c72d62b6cf2d  libexec/llvm/bin/clang-23
+a2fe24799325938761909d3f1239e83f7962a2de77b4975afa304b0faa46239c  libexec/llvm/bin/lld
+82de3f323540735008a1699302c78c7b893ec69b6743bb4078ae165f18235afc  libexec/llvm/bin/llvm-ar
+8eec61032d05f66650f7033a4af426a952f5b74007c97fdf2a46de61d0352d9f  libexec/llvm/bin/llvm-nm
+86e2160c5743383d0f22ab498b44fa1b407ee0b47f093299d96462da12db8ed4  libexec/llvm/bin/llvm-objcopy
+dec14f01d289e992b143cbb8c8eb1f9ea55406623420e6b10946ff8aff6544a8  libexec/llvm/lib/libLLVM.23.1.dylib
+7e432bc8755777832d8f61699662ed45831a7d3a7b821ad4667ab74aa5414dfe  libexec/llvm/lib/libclang-cpp.23.1.dylib

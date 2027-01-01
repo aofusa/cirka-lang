@@ -1,0 +1,266 @@
+# dist/licences.txt: the licence texts that each archive of a Release must hold
+# (check 6 of scripts/dist-scan.py; docs/design/23-distribution.md sections 8.4 and
+# 10.5).
+#
+# Format (the docstring of scripts/dist-scan.py): sections [linux], [windows] and
+# [macos], one per archive; a line that starts with `#` and a blank line are ignored;
+# every other line is one path relative to share/licenses/. The scan reads only the
+# section of --kind. The sections [light] and [full] (the two Docker images) come
+# with FEAT-0348.
+#
+# Check 6 requires each path of the section as a non-empty regular file below
+# share/licenses/ of the unpacked archive, in addition to the texts that the scan
+# itself requires of every archive kind (README.txt, the texts of 23 sections 8.2 and
+# 8.4, the Open SDK's licence tree, z3's texts when libexec/ holds z3). Each section
+# lists every file below share/licenses/ of that archive, sorted by byte value.
+#
+# One exception: the [windows] section has no z3/ path. The scan's own rule requires
+# share/licenses/z3/LICENSE.txt and PATCHES.txt only when libexec/z3.exe is there
+# (FEAT-0347 R6c). When z3 for Windows is not built (the skip path), the Windows
+# archive has neither z3.exe nor the two texts, and this list must pass it. The
+# [linux] and [macos] sections list z3/LICENSE.txt: z3 is always shipped there.
+#
+# Kept by hand, like dist/manifest.txt: a change to the licence texts of the archives
+# changes this file in the same commit.
+
+[linux]
+cirka/LICENSE-APACHE
+cirka/LICENSE-MIT
+llvm-project/clang/LICENSE.TXT
+llvm-project/compiler-rt/LICENSE.TXT
+llvm-project/libunwind/LICENSE.TXT
+llvm-project/lld/LICENSE.TXT
+llvm-project/llvm/LICENSE.TXT
+mingw-w64/CHANGE-NOTICE-libmingwex.a.txt
+mingw-w64/COPYING.MinGW-w64-runtime.txt
+mingw-w64/DISCLAIMER
+mingw-w64/DISCLAIMER.PD
+mingw-w64/head-of-stdio-mingw_pformat.c.txt
+mingw-w64/head-of-stdio-strtok_r.c.txt
+open-sdk/ADDED.txt
+open-sdk/AvailabilityVersions/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/AvailabilityVersions/NOTICE-from-Availability.h.txt
+open-sdk/CF/APPLE_LICENSE
+open-sdk/CarbonHeaders/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/CommonCrypto/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/DiskArbitration/APPLE_LICENSE
+open-sdk/IOBDStorageFamily/APPLE_LICENSE
+open-sdk/IOCDStorageFamily/APPLE_LICENSE
+open-sdk/IODVDStorageFamily/APPLE_LICENSE
+open-sdk/IOGraphics/APPLE_LICENSE
+open-sdk/IOGraphics/APPLE_LICENSE-1.1 (APSL 1.1, from Libinfo)
+open-sdk/IOHIDFamily/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/IOHIDFamily/NOTICE-from-IOHIDKeys.h.txt
+open-sdk/IOKitUser/APPLE_LICENSE
+open-sdk/IOSerialFamily/APPLE_LICENSE
+open-sdk/IOStorageFamily/APPLE_LICENSE
+open-sdk/IOUSBFamily/APPLE_LICENSE
+open-sdk/LICENSE
+open-sdk/LICENSES.md
+open-sdk/LLVM-libc++/LICENSE.TXT
+open-sdk/LLVM-libc++abi/LICENSE.TXT
+open-sdk/Libc/APPLE_LICENSE
+open-sdk/Libinfo/APPLE_LICENSE
+open-sdk/Libm/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/Libm/NOTICE-from-math.h.txt
+open-sdk/Libnotify/APPLE_LICENSE
+open-sdk/Libsystem/APPLE_LICENSE
+open-sdk/OpenGL-Registry/LICENSE-Apache-2.0.txt
+open-sdk/OpenGL-Registry/NOTICE.txt
+open-sdk/OpenPAM/LICENSE
+open-sdk/README.LICENSE.txt
+open-sdk/README.txt
+open-sdk/SOURCE-OFFER.txt
+open-sdk/Security/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/Security/NOTICE-from-Security.h.txt
+open-sdk/architecture/APPLE_LICENSE
+open-sdk/bootstrap_cmds/APPLE_LICENSE
+open-sdk/bzip2/LICENSE
+open-sdk/cctools/APPLE_LICENSE
+open-sdk/configd/APPLE_LICENSE
+open-sdk/copyfile/APPLE_LICENSE
+open-sdk/curl/COPYING
+open-sdk/dyld/APPLE_LICENSE
+open-sdk/expat/COPYING
+open-sdk/launchd/LICENSE-Apache-2.0.txt
+open-sdk/launchd/NOTICE-from-launch.h.txt
+open-sdk/libarchive/COPYING
+open-sdk/libclosure/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libclosure/NOTICE-from-Block.h.txt
+open-sdk/libdispatch/LICENSE
+open-sdk/libedit/NOTICE-from-histedit.h.txt
+open-sdk/libffi/LICENSE
+open-sdk/libiconv/COPYING.LIB
+open-sdk/libiconv/head-of-iconv.h.txt
+open-sdk/libiconv/head-of-libcharset.h.txt
+open-sdk/libiconv/head-of-localcharset.h.txt
+open-sdk/libmalloc/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libmalloc/NOTICE-from-malloc.h.txt
+open-sdk/libpcap/LICENSE
+open-sdk/libplatform/LICENSE
+open-sdk/libpthread/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libpthread/NOTICE-from-pthread.h.txt
+open-sdk/libresolv/APPLE_LICENSE
+open-sdk/libunwind/LICENSE.TXT
+open-sdk/libutil/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libutil/NOTICE-from-libutil.h.txt
+open-sdk/libxml2/Copyright
+open-sdk/libxslt/Copyright
+open-sdk/mDNSResponder/LICENSE
+open-sdk/ncurses/head-of-curses.h.in.txt
+open-sdk/objc4/APPLE_LICENSE
+open-sdk/own-files-0BSD/LICENSE.txt
+open-sdk/removefile/LICENSE
+open-sdk/sqlite/NOTICE.txt
+open-sdk/swift-corelibs-foundation/LICENSE.txt
+open-sdk/syslog/APPLE_LICENSE
+open-sdk/xnu/APPLE_LICENSE
+open-sdk/xz/COPYING
+open-sdk/zlib/NOTICE-from-zlib.h.txt
+rust/COPYRIGHT-library.html
+rust/licenses/Apache-2.0.txt
+rust/licenses/BSD-2-Clause.txt
+rust/licenses/CC-BY-SA-4.0.txt
+rust/licenses/GCC-exception-3.1.txt
+rust/licenses/GPL-2.0-only.txt
+rust/licenses/GPL-3.0-or-later.txt
+rust/licenses/ISC.txt
+rust/licenses/LLVM-exception.txt
+rust/licenses/MIT.txt
+rust/licenses/NCSA.txt
+rust/licenses/OFL-1.1.txt
+rust/licenses/Unicode-3.0.txt
+z3/LICENSE.txt
+
+[windows]
+cirka/LICENSE-APACHE
+cirka/LICENSE-MIT
+llvm-project/clang/LICENSE.TXT
+llvm-project/compiler-rt/LICENSE.TXT
+llvm-project/libcxx/LICENSE.TXT
+llvm-project/libcxxabi/LICENSE.TXT
+llvm-project/libunwind/LICENSE.TXT
+llvm-project/lld/LICENSE.TXT
+llvm-project/llvm/LICENSE.TXT
+mingw-w64/CHANGE-NOTICE-libmingwex.a.txt
+mingw-w64/COPYING.MinGW-w64-runtime.txt
+mingw-w64/DISCLAIMER
+mingw-w64/DISCLAIMER.PD
+mingw-w64/head-of-stdio-mingw_pformat.c.txt
+mingw-w64/head-of-stdio-strtok_r.c.txt
+rust/COPYRIGHT-library.html
+rust/licenses/Apache-2.0.txt
+rust/licenses/BSD-2-Clause.txt
+rust/licenses/CC-BY-SA-4.0.txt
+rust/licenses/GCC-exception-3.1.txt
+rust/licenses/GPL-2.0-only.txt
+rust/licenses/GPL-3.0-or-later.txt
+rust/licenses/ISC.txt
+rust/licenses/LLVM-exception.txt
+rust/licenses/MIT.txt
+rust/licenses/NCSA.txt
+rust/licenses/OFL-1.1.txt
+rust/licenses/Unicode-3.0.txt
+
+[macos]
+cirka/LICENSE-APACHE
+cirka/LICENSE-MIT
+llvm-project/clang/LICENSE.TXT
+llvm-project/lld/LICENSE.TXT
+llvm-project/llvm/LICENSE.TXT
+open-sdk/ADDED.txt
+open-sdk/AvailabilityVersions/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/AvailabilityVersions/NOTICE-from-Availability.h.txt
+open-sdk/CF/APPLE_LICENSE
+open-sdk/CarbonHeaders/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/CommonCrypto/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/DiskArbitration/APPLE_LICENSE
+open-sdk/IOBDStorageFamily/APPLE_LICENSE
+open-sdk/IOCDStorageFamily/APPLE_LICENSE
+open-sdk/IODVDStorageFamily/APPLE_LICENSE
+open-sdk/IOGraphics/APPLE_LICENSE
+open-sdk/IOGraphics/APPLE_LICENSE-1.1 (APSL 1.1, from Libinfo)
+open-sdk/IOHIDFamily/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/IOHIDFamily/NOTICE-from-IOHIDKeys.h.txt
+open-sdk/IOKitUser/APPLE_LICENSE
+open-sdk/IOSerialFamily/APPLE_LICENSE
+open-sdk/IOStorageFamily/APPLE_LICENSE
+open-sdk/IOUSBFamily/APPLE_LICENSE
+open-sdk/LICENSE
+open-sdk/LICENSES.md
+open-sdk/LLVM-libc++/LICENSE.TXT
+open-sdk/LLVM-libc++abi/LICENSE.TXT
+open-sdk/Libc/APPLE_LICENSE
+open-sdk/Libinfo/APPLE_LICENSE
+open-sdk/Libm/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/Libm/NOTICE-from-math.h.txt
+open-sdk/Libnotify/APPLE_LICENSE
+open-sdk/Libsystem/APPLE_LICENSE
+open-sdk/OpenGL-Registry/LICENSE-Apache-2.0.txt
+open-sdk/OpenGL-Registry/NOTICE.txt
+open-sdk/OpenPAM/LICENSE
+open-sdk/README.LICENSE.txt
+open-sdk/README.txt
+open-sdk/SOURCE-OFFER.txt
+open-sdk/Security/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/Security/NOTICE-from-Security.h.txt
+open-sdk/architecture/APPLE_LICENSE
+open-sdk/bootstrap_cmds/APPLE_LICENSE
+open-sdk/bzip2/LICENSE
+open-sdk/cctools/APPLE_LICENSE
+open-sdk/configd/APPLE_LICENSE
+open-sdk/copyfile/APPLE_LICENSE
+open-sdk/curl/COPYING
+open-sdk/dyld/APPLE_LICENSE
+open-sdk/expat/COPYING
+open-sdk/launchd/LICENSE-Apache-2.0.txt
+open-sdk/launchd/NOTICE-from-launch.h.txt
+open-sdk/libarchive/COPYING
+open-sdk/libclosure/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libclosure/NOTICE-from-Block.h.txt
+open-sdk/libdispatch/LICENSE
+open-sdk/libedit/NOTICE-from-histedit.h.txt
+open-sdk/libffi/LICENSE
+open-sdk/libiconv/COPYING.LIB
+open-sdk/libiconv/head-of-iconv.h.txt
+open-sdk/libiconv/head-of-libcharset.h.txt
+open-sdk/libiconv/head-of-localcharset.h.txt
+open-sdk/libmalloc/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libmalloc/NOTICE-from-malloc.h.txt
+open-sdk/libpcap/LICENSE
+open-sdk/libplatform/LICENSE
+open-sdk/libpthread/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libpthread/NOTICE-from-pthread.h.txt
+open-sdk/libresolv/APPLE_LICENSE
+open-sdk/libunwind/LICENSE.TXT
+open-sdk/libutil/APPLE_LICENSE (APSL 2.0, from xnu)
+open-sdk/libutil/NOTICE-from-libutil.h.txt
+open-sdk/libxml2/Copyright
+open-sdk/libxslt/Copyright
+open-sdk/mDNSResponder/LICENSE
+open-sdk/ncurses/head-of-curses.h.in.txt
+open-sdk/objc4/APPLE_LICENSE
+open-sdk/own-files-0BSD/LICENSE.txt
+open-sdk/removefile/LICENSE
+open-sdk/sqlite/NOTICE.txt
+open-sdk/swift-corelibs-foundation/LICENSE.txt
+open-sdk/syslog/APPLE_LICENSE
+open-sdk/xnu/APPLE_LICENSE
+open-sdk/xz/COPYING
+open-sdk/zlib/NOTICE-from-zlib.h.txt
+rust/COPYRIGHT-library.html
+rust/licenses/Apache-2.0.txt
+rust/licenses/BSD-2-Clause.txt
+rust/licenses/CC-BY-SA-4.0.txt
+rust/licenses/GCC-exception-3.1.txt
+rust/licenses/GPL-2.0-only.txt
+rust/licenses/GPL-3.0-or-later.txt
+rust/licenses/ISC.txt
+rust/licenses/LLVM-exception.txt
+rust/licenses/MIT.txt
+rust/licenses/NCSA.txt
+rust/licenses/OFL-1.1.txt
+rust/licenses/Unicode-3.0.txt
+z3/LICENSE.txt
+zig/LICENSE
+zig/musl-COPYRIGHT

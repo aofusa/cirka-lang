@@ -8924,6 +8924,283 @@ fn scan_archives_reads_the_z3_version_of_the_two_pinned_z3_groups() {
     }
 }
 
+// ---- FEAT-0347 R7b2: the three real lists of R7 ----
+//
+// dist/manifest.txt, dist/external.files.sha256 and dist/licences.txt, read as
+// they are: no archive is needed.
+
+const LISTS_HELPER: &str = "tests/dist/check_lists.py";
+
+/// tests/dist/check_lists.py on the lists of `dir`, with the roots of lib_roots().
+fn check_lists(dir: &Path) -> Out {
+    let roots = lib_root_names();
+    let mut args = vec![dir.to_str().unwrap()];
+    args.extend(roots.iter().map(String::as_str));
+    python(LISTS_HELPER, &root(), &args)
+}
+
+/// The lines of the section `[kind]` of a list of R7 (no comment, no blank line).
+fn section_lines(text: &str, kind: &str) -> Vec<String> {
+    let head = format!("[{kind}]");
+    text.lines()
+        .skip_while(|l| *l != head)
+        .skip(1)
+        .take_while(|l| !(l.starts_with('[') && l.ends_with(']')))
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `text` with `from` replaced by `to` in the section `[kind]` of a list of R7,
+/// where `from` is exactly once.
+fn in_section(text: &str, kind: &str, from: &str, to: &str) -> String {
+    let head = format!("\n[{kind}]\n");
+    let start = text
+        .find(&head)
+        .unwrap_or_else(|| panic!("no section [{kind}]"))
+        + head.len();
+    let end = text[start..]
+        .find("\n[")
+        .map_or(text.len(), |i| start + i + 1);
+    let section = &text[start..end];
+    assert_eq!(section.matches(from).count(), 1, "[{kind}]: {from:?}");
+    format!(
+        "{}{}{}",
+        &text[..start],
+        section.replacen(from, to, 1),
+        &text[end..]
+    )
+}
+
+/// The lists agree with each other and with lib_roots() (check_lists.py, which
+/// reads them with the scan's own readers); a copy with one defect fails with
+/// the line of that defect and no other.
+#[test]
+fn the_lists_of_r7_agree_with_each_other_and_with_lib_roots() {
+    let o = check_lists(&root().join("dist"));
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert_eq!(o.stderr, "");
+    assert!(o.stdout.starts_with("ok "), "{}", o.stdout);
+    let manifest = read("dist/manifest.txt");
+    let licences = read("dist/licences.txt");
+    let external = read("dist/external.files.sha256");
+    let gone = format!("lib/cirkalang/{}/**", lib_root_names()[0]);
+    let example = section_lines(&manifest, "linux")
+        .into_iter()
+        .find(|l| l.starts_with("share/examples/"))
+        .expect("an example in the manifest's [linux]");
+    let last_windows = section_lines(&licences, "windows")
+        .pop()
+        .expect("the licence list's [windows]");
+    let cases: [(&str, String, String, String); 4] = [
+        (
+            "a licence path that the manifest does not allow",
+            manifest.clone(),
+            in_section(
+                &licences,
+                "linux",
+                "z3/LICENSE.txt\n",
+                "z3/LICENSE.txt\nzz-extra/LICENSE.txt\n",
+            ),
+            "linux: licence path share/licenses/zz-extra/LICENSE.txt is not allowed by the manifest"
+                .to_string(),
+        ),
+        (
+            "a missing lib/cirkalang root",
+            in_section(&manifest, "linux", &format!("{gone}\n"), ""),
+            licences.clone(),
+            format!("linux: the manifest has no line {gone}"),
+        ),
+        (
+            "an extra *",
+            in_section(
+                &manifest,
+                "linux",
+                &format!("{example}\n"),
+                "share/examples/*\n",
+            ),
+            licences.clone(),
+            "linux: manifest line share/examples/* has a * (only lib/cirkalang/<root>/** and the Open SDK line may)"
+                .to_string(),
+        ),
+        (
+            "a windows z3 licence path",
+            manifest.clone(),
+            in_section(
+                &licences,
+                "windows",
+                &format!("{last_windows}\n"),
+                &format!("{last_windows}\nz3/LICENSE.txt\n"),
+            ),
+            "windows: the licence list has z3/LICENSE.txt (the Windows archive may lack z3)"
+                .to_string(),
+        ),
+    ];
+    for (what, m, l, want) in cases {
+        let d = fresh("lists-defect");
+        std::fs::write(d.join("manifest.txt"), m).unwrap();
+        std::fs::write(d.join("licences.txt"), l).unwrap();
+        std::fs::write(d.join("external.files.sha256"), external.as_bytes()).unwrap();
+        let o = check_lists(&d);
+        assert_eq!(o.code, 1, "{what}: {}{}", o.stdout, o.stderr);
+        assert_eq!(
+            o.stdout.lines().collect::<Vec<_>>(),
+            [want.as_str()],
+            "{what}"
+        );
+        assert_eq!(o.stderr, "", "{what}");
+    }
+}
+
+/// The `version` of [z3-4.8.16] and of [z3-4.8.16-source] in dist/pins.toml,
+/// which must be the same: the `--z3-version` that scripts/dist-scan-archives.sh
+/// reads there for the scan.
+fn pinned_z3_version() -> String {
+    let pins = read("dist/pins.toml");
+    let version_of = |group: &str| -> String {
+        let head = format!("[{group}]");
+        let mut lines = pins.lines().skip_while(|l| *l != head);
+        assert_eq!(lines.next(), Some(head.as_str()), "dist/pins.toml: {head}");
+        lines
+            .take_while(|l| !l.starts_with('['))
+            .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("dist/pins.toml: no version in {head}"))
+            .to_string()
+    };
+    let version = version_of("z3-4.8.16");
+    assert_eq!(version, version_of("z3-4.8.16-source"), "the two z3 groups");
+    version
+}
+
+/// The real lists pass the Windows archive of the skip path (no z3.exe, no z3
+/// texts), made of text files, and fail an extra file (check 1) and a missing
+/// licence text (check 6), each on that path only. The pinned files of the
+/// external list cannot be made of text: the tree has a text file at each path
+/// of its [windows] section, and the scan gets a copy of the real list in which
+/// those lines have the hashes of the text files (the same paths; the header
+/// and the other sections unchanged). Without them, check 3 would fail each
+/// listed path that the tree lacks.
+#[test]
+fn the_real_lists_pass_a_windows_tree_without_z3_and_fail_an_extra_file() {
+    let d = fresh("real-lists-windows");
+    let tree = d.join("tree");
+    let put = |rel: &str, body: &str| {
+        let p = tree.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+    let manifest = read("dist/manifest.txt");
+    let licences = section_lines(&read("dist/licences.txt"), "windows");
+    put(
+        "README.txt",
+        "CirkaLang for Windows: the README of a test tree\n",
+    );
+    for p in &licences {
+        put(
+            &format!("share/licenses/{p}"),
+            &format!("a licence text of the test: {p}\n"),
+        );
+    }
+    let examples: Vec<String> = section_lines(&manifest, "windows")
+        .into_iter()
+        .filter(|l| l.starts_with("share/examples/"))
+        .collect();
+    assert!(
+        !examples.is_empty(),
+        "the manifest's [windows] has no example"
+    );
+    for e in &examples {
+        put(e, "an example of the test\n");
+    }
+    put("lib/cirkalang/std/Test.cirka", "a module of the test\n");
+    let mut external = String::new();
+    let mut section = String::new();
+    let mut pinned = 0;
+    for line in read("dist/external.files.sha256").lines() {
+        if line.starts_with('[') {
+            section = line.to_string();
+        }
+        match line.split_once("  ") {
+            Some((hash, rel)) if section == "[windows]" && !line.starts_with('#') => {
+                assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+                let body = format!("a text in place of the pinned file {rel}\n");
+                put(rel, &body);
+                external.push_str(&format!("{}  {rel}\n", sha256(body.as_bytes())));
+                pinned += 1;
+            }
+            _ => {
+                external.push_str(line);
+                external.push('\n');
+            }
+        }
+    }
+    assert!(pinned > 0, "the external list's [windows] is empty");
+    let external_copy = d.join("external.files.sha256");
+    std::fs::write(&external_copy, external).unwrap();
+    let dist = |f: &str| root().join("dist").join(f).to_str().unwrap().to_string();
+    let args: Vec<String> = vec![
+        "--tree".into(),
+        tree.to_str().unwrap().into(),
+        "--kind".into(),
+        "windows".into(),
+        "--manifest".into(),
+        dist("manifest.txt"),
+        "--external".into(),
+        external_copy.to_str().unwrap().into(),
+        "--open-sdk".into(),
+        dist("open-sdk.files.sha256"),
+        "--open-sdk-symlinks".into(),
+        dist("open-sdk.symlinks"),
+        "--licences".into(),
+        dist("licences.txt"),
+        "--z3-version".into(),
+        pinned_z3_version(),
+    ];
+    let scan = || {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        python("scripts/dist-scan.py", &root(), &refs)
+    };
+    // The skip path: no z3.exe and no z3 texts. It passes, and every check but
+    // those that do not apply (4c, 6a) says ok.
+    assert!(!tree.join("libexec/z3.exe").exists());
+    assert!(!tree.join("share/licenses/z3").exists());
+    let o = scan();
+    assert_scan_passes(&o);
+    for check in ["1", "2", "3", "4a", "4b", "4d", "5", "6", "6b", "links"] {
+        let ok = format!("ok {check}");
+        assert!(o.stdout.lines().any(|l| l == ok), "{ok}: {}", o.stdout);
+    }
+    // An extra file: check 1 on that path only.
+    put("share/examples/extra.txt", "not in the manifest\n");
+    let o = scan();
+    assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
+    assert_eq!(
+        fail_lines(&o),
+        ["FAIL 1 share/examples/extra.txt: not in the manifest section of this kind"],
+        "{}",
+        o.stdout
+    );
+    std::fs::remove_file(tree.join("share/examples/extra.txt")).unwrap();
+    // Each licence text of the list, removed alone: check 6 on that path only.
+    for p in &licences {
+        let rel = format!("share/licenses/{p}");
+        let file = tree.join(&rel);
+        let body = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let o = scan();
+        assert_eq!(o.code, 1, "{rel}: {}{}", o.stdout, o.stderr);
+        let lines = fail_lines(&o);
+        assert_eq!(lines.len(), 1, "{rel}: {}", o.stdout);
+        assert!(
+            lines[0].starts_with(&format!("FAIL 6 {rel}: missing")),
+            "{rel}: {}",
+            o.stdout
+        );
+        std::fs::write(file, body).unwrap();
+    }
+    assert_scan_passes(&scan());
+}
+
 // ---- FEAT-0347 R7b1: scripts/dist-local-check.py, the count-only check of the remote values ----
 //
 // The env file is a fake of the tests (never the real .env): fake values (one
