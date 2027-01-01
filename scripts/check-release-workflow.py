@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Static checks of .github/workflows/release.yml (23-distribution.md §10,
+FEAT-0347, unit R1).
+
+    check-release-workflow.py .github/workflows/release.yml [--ci PATH]
+
+The file is read with a strict YAML subset: block mappings and sequences,
+plain or quoted scalars, `|` (and `|-`) blocks, and `[a, b]` lists for the
+keys `needs` and `tags`. Anything else (anchors, aliases, tags, other flow
+forms, `>` blocks, tabs, duplicate keys, a multi-line plain scalar, ...) is
+an error: an unknown construct is never skipped.
+
+Then the rules, one line `FAIL <rule>: <detail>` for each violation, exit 1
+if there is any (2 for a usage error):
+
+  a-top-permissions   the top-level `permissions` is exactly `contents: read`
+  b-job-permissions   `contents: write` in `publish-release` only (and in
+                      that job); `packages`/`id-token`/`attestations: write`
+                      only in `publish-image` (FEAT-0348); no `write-all`,
+                      no other write scope
+  c-uses              every `uses` is actions/checkout, actions/upload-
+                      artifact or actions/download-artifact at a 40-digit
+                      lower-case SHA equal to the one ci.yml uses
+  d-publish-gate      a job with a write permission `needs` scan and test,
+                      has `environment: release`, an `if` that requires
+                      `github.event_name == 'push'` and
+                      `startsWith(github.ref, 'refs/tags/cirkalang-v')` as
+                      `&&` conjuncts (no `||`, no `!`), and nothing of
+                      `inputs.` or `workflow_dispatch` in it
+  e-triggers          `push` with `tags` (and nothing else) and
+                      `workflow_dispatch` only
+  f-concurrency       `concurrency.cancel-in-progress` is false, and no other
+                      `cancel-in-progress` is true
+  g-secrets-token     no `secrets.` and no `secrets` key; `github.token` only
+                      in a job with a write permission and in `plan`
+  h-if-functions      the `if` of a job with a write permission, of its steps
+                      and of the jobs it (transitively) needs has none of
+                      `always()`, `failure()`, `cancelled()`
+  i-continue-on-error no `continue-on-error` at any level
+  j-run-expressions   no `${{` in a `run` value
+"""
+
+import os
+import re
+import sys
+
+WRITERS_OK = {
+    "contents": {"publish-release"},
+    "packages": {"publish-image"},
+    "id-token": {"publish-image"},
+    "attestations": {"publish-image"},
+}
+ACTIONS = ("actions/checkout", "actions/upload-artifact", "actions/download-artifact")
+FLOW_KEYS = ("needs", "tags")
+KEY_RE = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*):(?: +(.*))?")
+USES_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-f]{40})")
+STATUS_FN_RE = re.compile(r"\b(always|failure|cancelled)\s*\(", re.I)
+NEED_PUSH = "github.event_name=='push'"
+NEED_TAG = "startsWith(github.ref,'refs/tags/cirkalang-v')"
+
+
+def whole(rx, text):
+    """rx over all of text: the result of a search for rx anchored at both
+    ends (None when the whole text does not fit it)."""
+    if isinstance(rx, str):
+        rx = re.compile(rx)
+    return re.compile(r"\A(?:" + rx.pattern + r")\Z", rx.flags).search(text)
+
+
+class YamlError(Exception):
+    pass
+
+
+# ---- the strict YAML subset ----
+
+
+def strip_comment(s):
+    """The text of an inline value without a trailing ` # comment`."""
+    quote = None
+    for i, c in enumerate(s):
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "\"'" and i == 0:
+            quote = c
+        elif c == "#" and (i == 0 or s[i - 1] == " "):
+            return s[:i].rstrip()
+    return s.rstrip()
+
+
+ITEM_RE = re.compile(
+    r"""\s*("(?:[^"\\]|\\["\\/nt])*"|'(?:[^']|'')*'|[^\s,\[\]{}"'&*!|>#%@`?-][^,\[\]{}"'#]*)"""
+)
+
+
+def flow_list(inner, where):
+    """The items of `[a, "b"]`: quoted or plain scalars, no nesting."""
+    if not inner.strip():
+        return []
+    items, pos = [], 0
+    while True:
+        m = ITEM_RE.match(inner, pos)
+        if not m:
+            raise YamlError(f"{where}: an unsupported flow list")
+        items.append(scalar(m.group(1).strip(), where, None))
+        pos = m.end()
+        while pos < len(inner) and inner[pos] == " ":
+            pos += 1
+        if pos == len(inner):
+            return items
+        if inner[pos] != ",":
+            raise YamlError(f"{where}: an unsupported flow list")
+        pos += 1
+
+
+def scalar(text, where, key):
+    """One inline value: a quoted or plain scalar (or a flow list for the
+    keys that may have one)."""
+    if text.startswith('"'):
+        m = whole(r'"((?:[^"\\]|\\["\\/nt])*)"', text)
+        if not m:
+            raise YamlError(f"{where}: an unsupported double-quoted scalar")
+        return re.sub(
+            r'\\(["\\/nt])',
+            lambda g: {"n": "\n", "t": "\t"}.get(g.group(1), g.group(1)),
+            m.group(1),
+        )
+    if text.startswith("'"):
+        m = whole(r"'((?:[^']|'')*)'", text)
+        if not m:
+            raise YamlError(f"{where}: an unsupported single-quoted scalar")
+        return m.group(1).replace("''", "'")
+    if text.startswith("["):
+        if key not in FLOW_KEYS:
+            raise YamlError(f"{where}: a flow list is only allowed for {FLOW_KEYS}")
+        if not text.endswith("]"):
+            raise YamlError(f"{where}: an unterminated flow list")
+        return flow_list(text[1:-1], where)
+    if text[0] in "{&*!>%@`?|#" or text.startswith("- ") or text == "-":
+        raise YamlError(f"{where}: an unsupported construct {text[0]!r} (anchor, alias, tag, flow or block form)")
+    if ": " in text or text.endswith(":"):
+        raise YamlError(f"{where}: a plain scalar with a colon ({text!r}); quote it")
+    return text
+
+
+class Parser:
+    def __init__(self, text):
+        if "\t" in text:
+            raise YamlError("a tab character (only spaces are allowed)")
+        if "\r" in text:
+            raise YamlError("a carriage return")
+        self.lines = text.split("\n")
+        self.i = 0
+
+    def where(self, i=None):
+        return f"line {(self.i if i is None else i) + 1}"
+
+    def significant(self):
+        """Skip blank and comment lines; the index of the next line, or None."""
+        while self.i < len(self.lines):
+            s = self.lines[self.i].strip()
+            if s and not s.startswith("#"):
+                return self.i
+            self.i += 1
+        return None
+
+    @staticmethod
+    def indent(line):
+        return len(line) - len(line.lstrip(" "))
+
+    def parse(self):
+        if self.significant() is None:
+            raise YamlError("the file is empty")
+        node = self.block(0)
+        if self.significant() is not None:
+            raise YamlError(f"{self.where()}: unexpected indentation or content")
+        return node
+
+    def block(self, min_indent):
+        i = self.significant()
+        ind = self.indent(self.lines[i])
+        if ind < min_indent:
+            raise YamlError(f"{self.where()}: expected a block")
+        body = self.lines[i].strip()
+        if body == "-" or body.startswith("- "):
+            return self.sequence(ind)
+        return self.mapping(ind)
+
+    def sequence(self, ind):
+        out = []
+        while True:
+            i = self.significant()
+            if i is None:
+                return out
+            line = self.lines[i]
+            if self.indent(line) != ind or not (
+                line.strip() == "-" or line.strip().startswith("- ")
+            ):
+                return out
+            rest = line[ind + 1 :]
+            if not rest.strip():
+                raise YamlError(f"{self.where()}: an empty or nested sequence item")
+            gap = len(rest) - len(rest.lstrip(" "))
+            item_ind = ind + 1 + gap
+            item = rest.lstrip(" ")
+            if item.startswith("- ") or item == "-":
+                raise YamlError(f"{self.where()}: a nested sequence")
+            # Re-read the line as if it were an ordinary line of the item.
+            self.lines[i] = " " * item_ind + item
+            if whole(KEY_RE, item):
+                out.append(self.mapping(item_ind))
+            else:
+                self.i += 1
+                out.append(scalar(strip_comment(item), self.where(i), None))
+
+    def mapping(self, ind):
+        out = {}
+        while True:
+            i = self.significant()
+            if i is None:
+                return out
+            line = self.lines[i]
+            cur = self.indent(line)
+            if cur < ind:
+                return out
+            if cur > ind:
+                raise YamlError(f"{self.where()}: unexpected indentation")
+            body = line.strip()
+            if body == "-" or body.startswith("- "):
+                raise YamlError(f"{self.where()}: a sequence where a key was expected")
+            m = whole(KEY_RE, body)
+            if not m:
+                raise YamlError(f"{self.where()}: not a plain `key: value` line: {body!r}")
+            key = body[: body.index(":")]
+            if key in out:
+                raise YamlError(f"{self.where()}: duplicate key {key!r}")
+            value = strip_comment(body[len(key) + 1 :].lstrip(" "))
+            self.i += 1
+            if value == "":
+                j = self.significant()
+                if j is not None and self.indent(self.lines[j]) > ind:
+                    out[key] = self.block(ind + 1)
+                else:
+                    out[key] = None
+            elif value in ("|", "|-"):
+                out[key] = self.literal(ind, value == "|-")
+            else:
+                out[key] = scalar(value, self.where(i), key)
+
+    def literal(self, ind, strip):
+        """A `|` block: the lines indented more than its key."""
+        body = []
+        first = None
+        while self.i < len(self.lines):
+            line = self.lines[self.i]
+            if line.strip() == "":
+                body.append("")
+                self.i += 1
+                continue
+            cur = self.indent(line)
+            if cur <= ind:
+                break
+            if first is None:
+                first = cur
+            if cur < first:
+                raise YamlError(f"{self.where()}: a block line indented less than the first")
+            body.append(line[first:])
+            self.i += 1
+        while body and body[-1] == "":
+            body.pop()
+        if first is None:
+            raise YamlError(f"{self.where()}: an empty `|` block")
+        text = "\n".join(body)
+        return text if strip else text + "\n"
+
+
+# ---- walking the parsed tree ----
+
+
+def walk(node, path=()):
+    """Every (path, key, value) of every mapping, and (path, None, item) of
+    every scalar in a list."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield path, k, v
+            yield from walk(v, path + (k,))
+    elif isinstance(node, list):
+        for n, v in enumerate(node):
+            if not isinstance(v, (dict, list)):
+                yield path, None, v
+            yield from walk(v, path + (n,))
+
+
+def strings(node):
+    """Every key and every string value below node."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k
+            yield from strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v)
+    elif isinstance(node, str):
+        yield node
+
+
+def as_list(v):
+    if v is None:
+        return []
+    return v if isinstance(v, list) else [v]
+
+
+def writes(perms):
+    """The scopes a `permissions` value grants write to ('*' for write-all)."""
+    if isinstance(perms, str):
+        return ["*"] if perms == "write-all" else []
+    if isinstance(perms, dict):
+        return [k for k, v in perms.items() if v == "write"]
+    return []
+
+
+def conjuncts(expr):
+    """The top-level `&&` parts of an expression with no whitespace."""
+    parts, depth, quote, cur = [], 0, None, ""
+    i = 0
+    while i < len(expr):
+        c = expr[i]
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "&" and expr[i : i + 2] == "&&" and depth == 0:
+            parts.append(cur)
+            cur = ""
+            i += 2
+            continue
+        cur += c
+        i += 1
+    parts.append(cur)
+    return parts
+
+
+def squash(expr):
+    """The expression without whitespace outside quotes, and without a
+    wrapping `${{ }}`."""
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2]
+    out, quote = "", None
+    for c in expr:
+        if quote:
+            out += c
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+            out += c
+        elif not c.isspace():
+            out += c
+    return out
+
+
+def env_is_release(env):
+    if isinstance(env, str):
+        return env == "release"
+    return isinstance(env, dict) and env.get("name") == "release"
+
+
+def needs_closure(jobs, names):
+    seen, todo = set(), list(names)
+    while todo:
+        for d in as_list(jobs.get(todo.pop(), {}).get("needs")):
+            if d not in seen:
+                seen.add(d)
+                todo.append(d)
+    return seen
+
+
+def ci_pins(path):
+    """action -> the set of SHAs ci.yml uses for it."""
+    pins = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"\s*(?:-\s+)?uses:\s*([A-Za-z0-9_./-]+)@([0-9a-f]{40})\b", line)
+            if m:
+                pins.setdefault(m.group(1), set()).add(m.group(2))
+    return pins
+
+
+# ---- the rules ----
+
+
+def check(doc, ci_path):
+    fails = []
+
+    def fail(rule, detail):
+        fails.append(f"FAIL {rule}: {detail}")
+
+    if not isinstance(doc, dict):
+        return ["FAIL parse: the top level is not a mapping"]
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        fail("parse", "no `jobs` mapping")
+        jobs = {}
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            fail("parse", f"job {name} is not a mapping")
+    jobs = {n: j for n, j in jobs.items() if isinstance(j, dict)}
+
+    # a
+    if doc.get("permissions") != {"contents": "read"}:
+        fail("a-top-permissions", f"the top-level permissions are {doc.get('permissions')!r}, not exactly contents: read")
+
+    # b
+    have_contents_write = []
+    for name, job in jobs.items():
+        perms = job.get("permissions")
+        if perms is None:
+            continue
+        if isinstance(perms, str):
+            if perms not in ("read-all",):
+                fail("b-job-permissions", f"job {name}: permissions {perms!r}")
+            continue
+        if not isinstance(perms, dict):
+            fail("b-job-permissions", f"job {name}: permissions are not a mapping")
+            continue
+        for scope, value in perms.items():
+            if value not in ("read", "write", "none"):
+                fail("b-job-permissions", f"job {name}: {scope}: {value!r}")
+            elif value == "write":
+                if scope in WRITERS_OK:
+                    if name not in WRITERS_OK[scope]:
+                        fail("b-job-permissions", f"job {name}: {scope}: write (only {sorted(WRITERS_OK[scope])[0]} may)")
+                    elif scope == "contents":
+                        have_contents_write.append(name)
+                else:
+                    fail("b-job-permissions", f"job {name}: {scope}: write is not allowed anywhere")
+    if have_contents_write != ["publish-release"]:
+        fail("b-job-permissions", f"`contents: write` must be in exactly one job, publish-release; found in {have_contents_write}")
+
+    # c
+    pins = ci_pins(ci_path)
+    uses_all = [(p, v) for p, k, v in walk(doc) if k == "uses"]
+    for path, v in uses_all:
+        m = whole(USES_RE, v) if isinstance(v, str) else None
+        where = "/".join(str(x) for x in path)
+        if not m:
+            fail("c-uses", f"{where}: {v!r} is not <owner>/<name>@<40 lower-case hex digits>")
+        elif m.group(1) not in ACTIONS:
+            fail("c-uses", f"{where}: {m.group(1)} is not one of {', '.join(ACTIONS)}")
+        elif m.group(2) not in pins.get(m.group(1), set()):
+            fail("c-uses", f"{where}: {m.group(1)}@{m.group(2)} differs from the SHA ci.yml uses {sorted(pins.get(m.group(1), []))}")
+    for action in ACTIONS:
+        if len(pins.get(action, set())) > 1:
+            fail("c-uses", f"ci.yml uses {action} at more than one SHA")
+
+    # d
+    writers = [n for n, j in jobs.items() if writes(j.get("permissions"))]
+    for name in writers:
+        job = jobs[name]
+        needs = as_list(job.get("needs"))
+        for need in ("scan", "test"):
+            if need not in needs:
+                fail("d-publish-gate", f"job {name}: needs {needs} lacks {need}")
+        if not env_is_release(job.get("environment")):
+            fail("d-publish-gate", f"job {name}: environment is not release")
+        cond = job.get("if")
+        if not isinstance(cond, str):
+            fail("d-publish-gate", f"job {name}: no `if`")
+            continue
+        sq = squash(cond)
+        if "||" in sq or "!" in sq:
+            fail("d-publish-gate", f"job {name}: the `if` has `||` or `!`: {cond!r}")
+        if "inputs." in sq or "workflow_dispatch" in sq:
+            fail("d-publish-gate", f"job {name}: the `if` mentions inputs or workflow_dispatch: {cond!r}")
+        parts = conjuncts(sq)
+        for need in (NEED_PUSH, NEED_TAG):
+            if need not in parts:
+                fail("d-publish-gate", f"job {name}: the `if` lacks the conjunct {need} in {cond!r}")
+
+    # e
+    on = doc.get("on")
+    if not isinstance(on, dict):
+        fail("e-triggers", f"`on` is {on!r}, not a mapping")
+    else:
+        for trig in on:
+            if trig not in ("push", "workflow_dispatch"):
+                fail("e-triggers", f"trigger {trig} is not allowed")
+        push = on.get("push")
+        if not isinstance(push, dict) or push.get("tags") != ["cirkalang-v*"] or set(push) != {"tags"}:
+            fail("e-triggers", f"push must have exactly `tags: [cirkalang-v*]`, has {push!r}")
+        if "workflow_dispatch" not in on:
+            fail("e-triggers", "no workflow_dispatch trigger")
+
+    # f
+    conc = doc.get("concurrency")
+    if not isinstance(conc, dict) or conc.get("cancel-in-progress") != "false":
+        fail("f-concurrency", f"concurrency is {conc!r}: cancel-in-progress must be false")
+    for path, k, v in walk(doc):
+        if k == "cancel-in-progress" and v != "false":
+            fail("f-concurrency", f"{'/'.join(str(x) for x in path)}: cancel-in-progress: {v!r}")
+
+    # g
+    for s in strings(doc):
+        if "secrets." in s:
+            fail("g-secrets-token", f"`secrets.` in {s!r}")
+    for path, k, v in walk(doc):
+        if k == "secrets":
+            fail("g-secrets-token", f"a `secrets` key at {'/'.join(str(x) for x in path)}")
+    for key in doc:
+        if key != "jobs" and any("github.token" in s for s in strings(doc[key])):
+            fail("g-secrets-token", f"github.token outside a job (in `{key}`)")
+    for name, job in jobs.items():
+        if name != "plan" and name not in writers and any("github.token" in s for s in strings(job)):
+            fail("g-secrets-token", f"job {name} uses github.token but has no write permission and is not plan")
+
+    # h
+    gated = set(writers) | needs_closure(jobs, writers)
+    for name in sorted(gated):
+        job = jobs.get(name)
+        if not job:
+            continue
+        conds = [("job", job.get("if"))]
+        if name in writers:
+            conds += [(f"step {n}", s.get("if")) for n, s in enumerate(as_list(job.get("steps"))) if isinstance(s, dict)]
+        for what, cond in conds:
+            if isinstance(cond, str) and STATUS_FN_RE.search(cond):
+                fail("h-if-functions", f"job {name}, {what}: the `if` has always(), failure() or cancelled(): {cond!r}")
+
+    # i
+    for path, k, v in walk(doc):
+        if k == "continue-on-error":
+            fail("i-continue-on-error", f"continue-on-error at {'/'.join(str(x) for x in path)}")
+
+    # j
+    for path, k, v in walk(doc):
+        if k == "run" and isinstance(v, str) and "${{" in v:
+            fail("j-run-expressions", f"`${{{{` in a run value at {'/'.join(str(x) for x in path)}: pass it through env")
+
+    return fails
+
+
+def main(argv):
+    args = argv[1:]
+    ci = None
+    if "--ci" in args:
+        n = args.index("--ci")
+        if n + 1 >= len(args):
+            print("usage: check-release-workflow.py WORKFLOW [--ci ci.yml]", file=sys.stderr)
+            return 2
+        ci = args[n + 1]
+        del args[n : n + 2]
+    if len(args) != 1:
+        print("usage: check-release-workflow.py WORKFLOW [--ci ci.yml]", file=sys.stderr)
+        return 2
+    path = args[0]
+    if ci is None:
+        ci = os.path.join(os.path.dirname(os.path.abspath(path)), "ci.yml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        doc = Parser(text).parse()
+        fails = check(doc, ci)
+    except YamlError as e:
+        fails = [f"FAIL parse: {e}"]
+    except OSError as e:
+        print(f"check-release-workflow: {e}", file=sys.stderr)
+        return 2
+    for line in fails:
+        print(line)
+    if fails:
+        return 1
+    print(f"ok: {path} passes the release workflow rules")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

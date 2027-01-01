@@ -106,3 +106,7 @@ path = "selfhost.rs"
 [[test]]
 name = "macos_link"
 path = "macos_link.rs"
+
+[[test]]
+name = "dist"
+path = "dist.rs"

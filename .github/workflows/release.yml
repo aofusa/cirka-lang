@@ -1,0 +1,204 @@
+# GitHub Actions Release workflow of CirkaLang (docs/design/23-distribution.md
+# §10, FEAT-0347, ADR-408, ADR-428).
+#
+# Triggers: a push of a tag `cirkalang-v*`, and `workflow_dispatch` (a dry
+# run: it never publishes, whatever its input says). It does not run on the
+# branches `ci/**` (that is ci.yml's), so its checks are the static tests of
+# tests/dist.rs (scripts/check-release-workflow.py on this file).
+#
+# A tag push starts this workflow: once it is in main, no tag (a version
+# tag `cirkalang-v0.0.N` included) is pushed without the owner's permission.
+#
+# Jobs: plan -> products -> archives -> scan -> test -> publish-release.
+# `products`, `archives`, `scan` and `test` are fail-closed stubs until their
+# units (R4, R5, R2 and R7, R8 of FEAT-0347) are built: each prints an error
+# and exits 1, so nothing can be published by accident. `publish-release` is
+# the only job with `contents: write`: it creates a DRAFT Release, downloads
+# it again and checks the SHA-256 sums, and only then publishes it. It never
+# deletes, edits or overwrites an existing Release (23 §10.7).
+#
+# `image-build` and `publish-image` (`packages: write`) are FEAT-0348's: they
+# go between `archives` and `scan` (the build) and next to `publish-release`
+# (the publication, with the same gate).
+#
+# Only actions/checkout, actions/upload-artifact and actions/download-artifact
+# are used, at the SHAs of ci.yml; no cache, no third-party action, no
+# `secrets.*`. Values reach a script through `env:`, never as `${{ }}` inside
+# `run:`.
+name: release
+
+on:
+  push:
+    tags: ["cirkalang-v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "For the record only: a dispatch never publishes."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The tag, the version, `latest` (scripts/release-plan.py, 23 §10.1, §10.7).
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      latest: ${{ steps.plan.outputs.latest }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      # The whole history: the tag's commit must be an ancestor of main.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: List the tags and the Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git ls-remote --tags --refs origin 'cirkalang-v*' | cut -f2 | sed 's|^refs/tags/||' > tags.txt
+          # Read only. The list is not cut short: a full one is an error.
+          gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' > releases.txt
+          if [ "$(wc -l < releases.txt)" -ge 1000 ]; then
+            echo "::error::the list of Releases may be cut short"
+            exit 1
+          fi
+      - id: plan
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 -I -B scripts/release-plan.py --tag "$GITHUB_REF_NAME" \
+              --cargo Cargo.toml --changelog CHANGELOG.md \
+              --tags tags.txt --releases releases.txt \
+              --commit "$GITHUB_SHA" --main-ref origin/main \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            python3 -I -B scripts/release-plan.py --dispatch \
+              --cargo Cargo.toml --github-output "$GITHUB_OUTPUT"
+          fi
+
+  products:
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Not built yet
+        run: |
+          echo "::error::products: not built yet (FEAT-0347 unit R4)"
+          exit 1
+
+  archives:
+    needs: [products]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Not built yet
+        run: |
+          echo "::error::archives: not built yet (FEAT-0347 unit R5)"
+          exit 1
+
+  scan:
+    needs: [archives]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Not built yet
+        run: |
+          echo "::error::scan: not built yet (FEAT-0347 unit R2 and R7)"
+          exit 1
+
+  test:
+    needs: [scan]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Not built yet
+        run: |
+          echo "::error::test: not built yet (FEAT-0347 unit R8)"
+          exit 1
+
+  # The only job that writes. The gate is the tag: a push of a tag the owner
+  # allowed, after `scan` and `test` passed. No approver is assumed for the
+  # environment `release`.
+  publish-release:
+    needs: [plan, scan, test]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cirkalang-v') && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      LATEST: ${{ needs.plan.outputs.latest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # Drafts too: this job's token can see them, the token of `plan` cannot.
+      - name: Refuse an existing Release
+        run: |
+          set -euo pipefail
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' > existing.txt
+          if [ "$(wc -l < existing.txt)" -ge 1000 ]; then
+            echo "::error::the list of Releases may be cut short"
+            exit 1
+          fi
+          if grep -Fxq -- "$TAG" existing.txt; then
+            echo "::error::a Release (or a draft) of $TAG exists; it is never deleted, edited or overwritten"
+            exit 1
+          fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: archives
+          path: archives
+      - name: Create the draft Release
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/release-notes.py --changelog CHANGELOG.md --version "$VERSION" --out notes.md
+          cd archives
+          shopt -s nullglob
+          archives=(*.tar.xz *.zip)
+          sums=(*.sha256)
+          [ "${#archives[@]}" -gt 0 ] || { echo "::error::no archive"; exit 1; }
+          [ "${#sums[@]}" -eq "${#archives[@]}" ] || { echo "::error::each archive needs its .sha256"; exit 1; }
+          [ -f SHA256SUMS ] || { echo "::error::no SHA256SUMS"; exit 1; }
+          cd ..
+          gh release create "$TAG" --verify-tag --draft --title "CirkaLang v$VERSION" --notes-file notes.md \
+            archives/*.tar.xz archives/*.zip archives/*.sha256 archives/SHA256SUMS
+      - name: Download the draft and check the sums
+        run: |
+          set -euo pipefail
+          rm -rf verify
+          mkdir verify
+          gh release download "$TAG" --dir verify
+          cd verify
+          shopt -s nullglob
+          diff <(ls | sort) <(cd ../archives && ls | sort)
+          diff <(awk '{print $2}' SHA256SUMS | sort) <(ls *.tar.xz *.zip | sort)
+          sha256sum -c SHA256SUMS
+          for f in *.sha256; do
+            sha256sum -c "$f"
+          done
+      # Only after the check: a failed check leaves the draft a draft.
+      - name: Publish the Release
+        run: |
+          set -euo pipefail
+          case "$LATEST" in
+            true | false) ;;
+            *) echo "::error::latest is neither true nor false"; exit 1 ;;
+          esac
+          gh release edit "$TAG" --draft=false --latest="$LATEST"

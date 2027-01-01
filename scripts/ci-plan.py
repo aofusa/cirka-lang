@@ -176,6 +176,9 @@ SHARDS = {
             "test bench",
             "test bindgen",
             "test cross_build",
+            # The Release workflow (FEAT-0347, unit R1): release-plan.py,
+            # release-notes.py and the static checks of release.yml.
+            "test dist",
             "test targets",
             # Linking macOS programs on Linux with the Open SDK (FEAT-0352).
             "test macos_link",
