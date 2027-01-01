@@ -12810,7 +12810,7 @@ fn the_linux_checker_takes_its_options_and_has_self_test_cases() {
     }
     // The ELF reader is the scan's, loaded by path and not copied.
     assert!(script.contains("dist-scan.py"));
-    assert!(script.contains("readelf.needs(path)"));
+    assert!(script.contains("readelf.needs(path, data)"));
     assert!(script.contains("ds.elf_shape_problem(data)"));
     // No copy of the reader: the version needs are parsed in dist-scan.py
     // (the self-test's fake readelf output does name the section).
