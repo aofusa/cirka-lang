@@ -155,6 +155,10 @@ impl Fixture {
     }
 
     fn run(&self, tag: &str, commit: &str, main_ref: &str) -> Out {
+        // `--key=value`, so that a value that looks like an option (`--all`)
+        // reaches the plan's own check instead of argparse's usage error.
+        let commit = format!("--commit={commit}");
+        let main_ref = format!("--main-ref={main_ref}");
         python(
             "scripts/release-plan.py",
             &self.dir,
@@ -169,10 +173,8 @@ impl Fixture {
                 "tags.txt",
                 "--releases",
                 "releases.txt",
-                "--commit",
-                commit,
-                "--main-ref",
-                main_ref,
+                commit.as_str(),
+                main_ref.as_str(),
             ],
         )
     }
