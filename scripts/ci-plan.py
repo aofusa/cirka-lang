@@ -56,12 +56,14 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              products (the plan names the missing ones)
     ci-dist: archives from <run-id>
                              the same, with the products of the earlier run
-                             <run-id> (1 to 20 digits and nothing else): the
+                             <run-id> (1 to 16 digits, no leading zero and nothing
+                             else: download-artifact reads it as a number): the
                              job downloads its `cross-linux`,
                              `cross-windows-mingw` and `cross-macos`
                              artifacts (kept 7 days) after checking that the
                              run is of this repository, completed and
-                             successful, and passes
+                             successful, is of the same workflow as this run
+                             and was started by a push, and passes
                              `--allow-commit-mismatch` to dist-products.sh;
                              no condition on `ci-cross` (D6). Refused with
                              `ci-mode: bless`, `ci-bench`,
@@ -339,9 +341,11 @@ CROSS_LINUX = {"linux": 60}
 # are cross-linux, cross-windows-mingw and cross-macos (the name of
 # `macos-runtime` is `macos`).
 DIST_PRODUCTS = ("linux", "windows-mingw", "macos-runtime")
-# `ci-dist: archives [from <run-id>]`: the run id is 1 to 20 digits, ASCII
-# only, and nothing else (it reaches `gh api` and a download, as data).
-DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([0-9]{1,20}))?", re.I)
+# `ci-dist: archives [from <run-id>]`: the run id is 1 to 16 digits with no
+# leading zero, ASCII only, and nothing else (it reaches `gh api` and a
+# download, as data; download-artifact reads `run-id` as a JavaScript number,
+# which rounds above 2^53: a real id has 11 digits today).
+DIST_LINE = re.compile(r"archives(?:[ \t]+from[ \t]+([1-9][0-9]{0,15}))?", re.I | re.A)
 
 
 def control(message, key):
@@ -430,7 +434,7 @@ def dist_request(value, cross):
     if not m:
         fail(
             f"ci-dist: {value.strip()!r} (archives, or archives from <run-id>:"
-            " 1 to 20 digits)"
+            " 1 to 16 digits, no leading zero)"
         )
     run = m.group(1) or ""
     if not run:

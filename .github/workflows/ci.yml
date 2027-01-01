@@ -130,26 +130,38 @@
 #                            pushed nowhere; the pinned llvm-mingw downloads are
 #                            cached by the hash of dist/pins.toml) and
 #                            scripts/dist-scan.py over the three archives
-#                            unpacked. Uploads dist-archives (the archives, their
+#                            unpacked, by scripts/dist-scan-archives.sh (all three
+#                            kinds are scanned every time; one log and one verdict
+#                            per kind). Uploads dist-archives (the archives, their
 #                            .sha256 and SHA256SUMS) and dist-logs, and a step
-#                            summary of the sizes and the scan. Until R7's
-#                            dist/manifest.txt, dist/external.files.sha256 and
-#                            dist/licences.txt are in the tree, the scan uses
-#                            stand-ins made from the tree and its verdict does not
-#                            fail the job. No secret, no write permission: the
+#                            summary of the sizes and the verdicts. While none of
+#                            R7's dist/manifest.txt, dist/external.files.sha256 and
+#                            dist/licences.txt is in the tree, the scan runs with
+#                            `--allow-stand-ins` (lists made from each archive,
+#                            which release.yml never uses): a `FAIL` of a kind is
+#                            then printed and is not a failure of the job, an
+#                            `error` (a crash of the scan, an exit of 2, an archive
+#                            that cannot be unpacked) is. With the three lists in
+#                            the tree the scan is strict: a `FAIL` fails the job
+#                            (after all three are scanned); one or two of the three
+#                            lists is an error. R7 removes the option. No secret, no
+#                            write permission: the
 #                            job has `contents: read` and `actions: read` (to read
 #                            another run's artifacts), and no other job has
 #                            `actions:`
 #   ci-dist: archives from <run-id>
 #                            the same with the products of the earlier run
-#                            <run-id> (1 to 20 digits, nothing else; D6), so that
+#                            <run-id> (1 to 16 digits, no leading zero, nothing
+#                            else: download-artifact reads it as a number; D6), so that
 #                            a unit iterates on the archives without rebuilding
 #                            (a full run takes hours; its artifacts are kept 7
 #                            days). No condition on `ci-cross`. Before any
 #                            download the job checks with `gh api` that the run
-#                            belongs to this repository and is completed with
-#                            the conclusion success, and prints its head SHA and
-#                            branch; dist-products.sh then gets
+#                            belongs to this repository, is of the same workflow
+#                            as this run (`workflow_id`), was started by a push
+#                            (`event`), and is completed with the conclusion
+#                            success, and prints its head SHA, branch and both
+#                            workflow ids; dist-products.sh then gets
 #                            --allow-commit-mismatch (the products were built
 #                            from another commit than this checkout's HEAD; the
 #                            library and the header come from this checkout).
@@ -923,7 +935,8 @@ jobs:
   # of release.yml's `archives` and `scan` jobs, which call the same scripts:
   # scripts/dist-products.sh --from, scripts/dist-archive.sh (in the image of
   # docker/Dockerfile.dist-tools, built here and pushed nowhere) and
-  # scripts/dist-scan.py (on the runner: it needs binutils' readelf). It has no
+  # scripts/dist-scan-archives.sh, which runs scripts/dist-scan.py on the three archives
+  # unpacked (on the runner: it needs binutils' readelf). It has no
   # secret and no write permission: `actions: read` is for reading another
   # run's artifacts and is on this job only.
   dist:
@@ -946,25 +959,42 @@ jobs:
         run: |
           scripts/ci-host.sh free-disk
           mkdir -p "$RUNNER_TEMP/dist-logs" "$RUNNER_TEMP/cross" "$RUNNER_TEMP/dist-cache" "$RUNNER_TEMP/dist-tmp" "$RUNNER_TEMP/archives"
-      # Before any download: the run is of this repository and it passed.
+      # Before any download: the run is of this repository, of this workflow, was
+      # started by a push, and it passed.
       - name: Check the earlier run
         if: ${{ needs.plan.outputs.dist_run != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          case "$DIST_RUN" in
-            '' | *[!0-9]*) echo "::error::the run id is not digits"; exit 1 ;;
-          esac
-          if [ "${#DIST_RUN}" -gt 20 ]; then echo "::error::the run id is longer than 20 digits"; exit 1; fi
+          # 1 to 16 digits, no leading zero: download-artifact reads `run-id` as a
+          # JavaScript number, which rounds above 2^53.
+          if ! [[ "$DIST_RUN" =~ ^[1-9][0-9]{0,15}$ ]]; then
+            echo "::error::the run id is not 1 to 16 digits with no leading zero"
+            exit 1
+          fi
           info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DIST_RUN" \
-            --jq '[.repository.full_name, (.head_repository.full_name // "-"), .status, (.conclusion // "-"), .head_sha, (.head_branch // "-")] | @tsv')"
-          IFS=$'\t' read -r repo head_repo status conclusion sha branch <<< "$info"
+            --jq '[.repository.full_name, (.head_repository.full_name // "-"), .status, (.conclusion // "-"), .head_sha, (.head_branch // "-"), (.workflow_id | tostring), .event] | @tsv')"
+          IFS=$'\t' read -r repo head_repo status conclusion sha branch workflow event <<< "$info"
+          this_workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.workflow_id | tostring')"
           {
-            echo "run $DIST_RUN: $repo, head sha $sha, head branch $branch, $status, $conclusion"
+            echo "run $DIST_RUN: $repo, head sha $sha, head branch $branch, $status, $conclusion, workflow $workflow (this run: $this_workflow), event $event"
           } | tee "$RUNNER_TEMP/dist-logs/run-check.log"
+          # The facts for the job summary, outside any code fence: only characters that
+          # cannot end a fence or open a tag (the branch is the pusher's text).
+          clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/-' '?' | cut -c1-100; }
+          echo "Products of run $DIST_RUN: head sha $(clean "$sha"), head branch $(clean "$branch"), workflow $(clean "$workflow") (this run: $(clean "$this_workflow")), event $(clean "$event"), $(clean "$status") $(clean "$conclusion")." \
+            > "$RUNNER_TEMP/dist-logs/run-facts.txt"
           if [ "$repo" != "$GITHUB_REPOSITORY" ] || [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
             echo "::error::run $DIST_RUN does not belong to this repository"
+            exit 1
+          fi
+          if [ "$workflow" != "$this_workflow" ]; then
+            echo "::error::run $DIST_RUN is of another workflow than this run"
+            exit 1
+          fi
+          if [ "$event" != push ]; then
+            echo "::error::run $DIST_RUN was not started by a push"
             exit 1
           fi
           if [ "$status" != completed ] || [ "$conclusion" != success ]; then
@@ -1050,8 +1080,11 @@ jobs:
             scripts/dist-archive.sh --products /products --version "$VERSION" --out /out --cache /cache --epoch "$EPOCH" 2>&1 \
             | tee "$RUNNER_TEMP/dist-logs/archive.log"
       - name: Cache the pinned downloads
-        if: steps.pins.outputs.cache-hit != 'true'
-        continue-on-error: true
+        # Also when the build failed: dist-archive.py moves a downloaded file into the
+        # cache only after it checked its size and SHA-256 (and checks it again on every
+        # use), so what is in the cache is what the pins name. No continue-on-error: this
+        # job follows the rules of release.yml (23 section 10.2).
+        if: ${{ !cancelled() && steps.pins.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ${{ runner.temp }}/dist-cache
@@ -1062,79 +1095,32 @@ jobs:
           path: ${{ runner.temp }}/archives
           retention-days: 7
           if-no-files-found: error
-      # The scan of release.yml's `scan` job, on the three archives unpacked. The lists
-      # dist/manifest.txt, dist/external.files.sha256 and dist/licences.txt are R7's: while
-      # one is missing the scan uses stand-ins made from the tree (check 1 then passes by
-      # construction, the pinned LLVM files are read as ours, the licence list is what the
-      # tree holds) and its verdict is only printed; with the three it fails the job.
+      # The scan of release.yml's `scan` job, on the three archives unpacked. The script
+      # scans all three kinds, writes a log and a verdict for each and decides the status
+      # after the last one. The lists dist/manifest.txt, dist/external.files.sha256 and
+      # dist/licences.txt are R7's: while none is in the tree, --allow-stand-ins makes the
+      # lists from each archive and a `FAIL` is printed and is not a failure of the job
+      # (an `error` is); with the three the scan is strict. R7 removes the option.
       - name: Scan the archives
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          set -uo pipefail
-          sdir="$RUNNER_TEMP/scan"
-          mkdir -p "$sdir/lists"
-          strict=1
-          for f in manifest.txt external.files.sha256 licences.txt; do
-            if [ ! -f "dist/$f" ]; then strict=0; echo "dist/$f is not in the tree: a stand-in is used"; fi
-          done
-          echo "$strict" > "$sdir/strict"
-          rc=0
-          for kind in linux windows macos; do
-            case "$kind" in
-              linux) suffix=linux-x86_64 ;;
-              windows) suffix=windows-x86_64 ;;
-              macos) suffix=macos-universal ;;
-            esac
-            top="cirka-$VERSION-$suffix"
-            mkdir -p "$sdir/$kind"
-            if [ "$kind" = windows ]; then
-              unzip -q "$RUNNER_TEMP/archives/$top.zip" -d "$sdir/$kind" || { echo "::error::cannot unpack $top.zip"; rc=2; continue; }
-            else
-              tar -xf "$RUNNER_TEMP/archives/$top.tar.xz" -C "$sdir/$kind" || { echo "::error::cannot unpack $top.tar.xz"; rc=2; continue; }
-            fi
-            tree="$sdir/$kind/$top"
-            manifest=dist/manifest.txt
-            external=dist/external.files.sha256
-            licences=dist/licences.txt
-            if [ ! -f "$manifest" ]; then
-              manifest="$sdir/lists/manifest-$kind.txt"
-              { echo "[$kind]"; (cd "$tree" && find . -mindepth 1 \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort); } > "$manifest"
-            fi
-            if [ ! -f "$external" ]; then
-              external="$sdir/lists/external-$kind.txt"
-              : > "$external"
-            fi
-            if [ ! -f "$licences" ]; then
-              licences="$sdir/lists/licences-$kind.txt"
-              (cd "$tree" && if [ -d share/licenses ]; then find share/licenses -type f -printf '%P\n'; fi | LC_ALL=C sort) > "$licences"
-              # The scan refuses an empty list: this line is a check 6 failure, on purpose.
-              if [ ! -s "$licences" ]; then echo "no-licence-texts-in-the-tree" > "$licences"; fi
-            fi
-            python3 -I -B scripts/dist-scan.py --tree "$tree" --kind "$kind" \
-              --manifest "$manifest" --external "$external" \
-              --open-sdk dist/open-sdk.files.sha256 --open-sdk-symlinks dist/open-sdk.symlinks \
-              --licences "$licences" 2>&1 | tee "$RUNNER_TEMP/dist-logs/scan-$kind.log"
-            r="${PIPESTATUS[0]}"
-            echo "$kind $r" >> "$sdir/verdicts"
-            if [ "$r" = 2 ]; then rc=2; fi
-            if [ "$r" = 1 ] && [ "$strict" = 1 ] && [ "$rc" = 0 ]; then rc=1; fi
-          done
-          exit "$rc"
+          scripts/dist-scan-archives.sh --allow-stand-ins "$RUNNER_TEMP/archives" "$RUNNER_TEMP/dist-logs" "$VERSION"
       # Also when an earlier step failed: what was made, and what the scan said.
       - name: Summary
         if: always()
         run: |
           {
             echo "### dist (archives${DIST_RUN:+ of the products of run $DIST_RUN})"
+            echo
+            # Outside any fence, and already cleaned by the step that wrote it.
+            if [ -f "$RUNNER_TEMP/dist-logs/run-facts.txt" ]; then cat "$RUNNER_TEMP/dist-logs/run-facts.txt"; echo; fi
             echo '```'
-            cat "$RUNNER_TEMP/dist-logs/run-check.log" 2>/dev/null || true
             (cd "$RUNNER_TEMP/archives" 2>/dev/null && for f in *; do [ -f "$f" ] && echo "$(stat -c %s "$f") bytes  $f"; done) || true
-            echo '---'
-            cat "$RUNNER_TEMP/scan/verdicts" 2>/dev/null || echo "the scan did not run"
-            if [ "$(cat "$RUNNER_TEMP/scan/strict" 2>/dev/null)" = 0 ]; then
-              echo "the lists of R7 are missing: the scan ran with stand-ins and its verdict is not a failure of this job"
-            fi
+            echo '```'
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/dist-logs/scan-summary.txt" 2>/dev/null || echo "the scan did not run"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

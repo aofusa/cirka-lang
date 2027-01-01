@@ -12966,13 +12966,13 @@ fn ci_dist_from_a_run_gives_the_run_id_and_asks_nothing_of_ci_cross() {
     assert_eq!(p["dist"], "archives");
     assert_eq!(p["dist_run"], "123");
     assert_eq!(p["cross"], "");
-    // 20 digits is the longest; the spacing of the line is free.
+    // 16 digits is the longest; the spacing of the line is free.
     let p = plan(
-        "ci-dist: archives  from\t12345678901234567890\nci-shards: none",
+        "ci-dist: archives  from\t1234567890123456\nci-shards: none",
         "ci/run",
     )
     .unwrap();
-    assert_eq!(p["dist_run"], "12345678901234567890");
+    assert_eq!(p["dist_run"], "1234567890123456");
     assert_eq!(p["tests"], "0");
     // Beside a cross build of its own it is the same line.
     let p = plan(
@@ -12992,6 +12992,16 @@ fn ci_dist_refuses_a_line_that_is_not_archives_or_archives_from_digits() {
         "archives from 12a",
         "archives from",
         "archives from 123456789012345678901",
+        // 17 digits (download-artifact reads the id as a JavaScript number), no id
+        // of 0 or with a leading zero.
+        "archives from 12345678901234567",
+        "archives from 12345678901234567890",
+        "archives from 0",
+        "archives from 007",
+        "archives from 0123",
+        // The long s is not an `s` (the line is matched in ASCII).
+        "archive\u{17f}",
+        "archives from 1\u{17f}",
         "archives from -1",
         "archives from 1 2",
         "archives from +1",
@@ -13156,6 +13166,29 @@ fn the_dist_job_reads_actions_and_nothing_else_does() {
             "job {name} writes"
         );
     }
+    // Only `dist` has a `permissions` key at all (a `read-all` or a flow mapping
+    // such as `permissions: { actions: read }` in another job would give it more
+    // than the top level), no line of the file says `read-all` or `write-all`, and
+    // no `permissions:` is followed by a flow mapping on its line.
+    for (name, lines) in &jobs {
+        let has = lines
+            .iter()
+            .any(|l| l.trim_start().starts_with("permissions"));
+        assert_eq!(has, name == "dist", "job {name}: permissions");
+    }
+    for l in ci.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        assert!(
+            !l.contains("read-all") && !l.contains("write-all"),
+            "a blanket permission: {l}"
+        );
+        if let Some(rest) = l.trim_start().strip_prefix("permissions:") {
+            let rest = rest.trim();
+            assert!(
+                rest.is_empty() || rest.starts_with('#'),
+                "`permissions:` with a value on its line (a flow mapping?): {l}"
+            );
+        }
+    }
     let top: Vec<&str> = ci
         .split("\njobs:\n")
         .next()
@@ -13232,9 +13265,22 @@ fn the_dist_job_checks_the_run_before_it_downloads_anything() {
         ".conclusion",
         ".head_sha",
         ".head_branch",
+        ".workflow_id",
+        ".event",
     ] {
         assert!(step.contains(field), "{field}");
     }
+    // Both workflow ids are read with `gh api` (the earlier run's and this run's),
+    // compared, and the event must be a push; both ids are printed.
+    assert!(
+        step.contains("gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\" --jq '.workflow_id | tostring'")
+    );
+    assert!(step.contains("\"$workflow\" != \"$this_workflow\""));
+    assert!(step.contains("\"$event\" != push"));
+    assert!(step.contains("workflow $workflow (this run: $this_workflow), event $event"));
+    // The run id: 1 to 16 digits, no leading zero.
+    assert!(step.contains("^[1-9][0-9]{0,15}$"));
+    assert!(!step.contains("20 digits"));
     assert!(step.contains("\"$repo\" != \"$GITHUB_REPOSITORY\""));
     assert!(step.contains("\"$status\" != completed"));
     assert!(step.contains("\"$conclusion\" != success"));
@@ -13415,24 +13461,71 @@ fn the_dist_job_builds_the_archives_in_the_tools_image_and_scans_them() {
     let summary = dist[at("- name: Summary")..at("name: dist-logs") - 2].join("\n");
     assert!(summary.contains("if: always()"));
     assert!(summary.contains("GITHUB_STEP_SUMMARY"));
-    // The scan: the three archives, the lists of the repository.
+    // The kinds and the verdict come from the script's summary file; the head branch
+    // is not in a fence (the log keeps it as it is, the summary the cleaned facts).
+    assert!(summary.contains("scan-summary.txt"));
+    assert!(summary.contains("run-facts.txt"));
+    assert!(!summary.contains("run-check.log"));
+    let mut fenced = false;
+    for l in summary.lines() {
+        if l.trim() == "echo '```'" {
+            fenced = !fenced;
+        }
+        if l.contains("run-facts.txt") && !l.trim_start().starts_with('#') {
+            assert!(!fenced, "the head branch is inside a code fence: {l}");
+        }
+    }
+    assert!(!fenced, "a code fence is left open");
+    let check =
+        dist[at("- name: Check the earlier run")..at("actions/download-artifact@")].join("\n");
+    assert!(check.contains("tr -c 'A-Za-z0-9._/-' '?'"));
+    // The cache is saved even when the build failed, and a failed save is a failure.
+    let save = dist[at("actions/cache/save@") - 2..at("name: dist-archives") - 1].join("\n");
+    assert!(
+        save.contains("if: ${{ !cancelled() && steps.pins.outputs.cache-hit != 'true' }}"),
+        "{save}"
+    );
+    assert!(!save.contains("continue-on-error"));
+    assert!(
+        !text
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains("continue-on-error")),
+        "continue-on-error"
+    );
+    // The scan: one call of the script, which scans the three archives (its own tests
+    // are in tests/dist.rs); the step has no loop and no exit status of its own.
     let scan = dist[at("- name: Scan the archives")..at("- name: Summary")].join("\n");
-    assert!(scan.contains("python3 -I -B scripts/dist-scan.py --tree \"$tree\" --kind \"$kind\""));
     assert!(scan.contains(
-        "--open-sdk dist/open-sdk.files.sha256 --open-sdk-symlinks dist/open-sdk.symlinks"
+        "scripts/dist-scan-archives.sh --allow-stand-ins \"$RUNNER_TEMP/archives\" \"$RUNNER_TEMP/dist-logs\" \"$VERSION\""
     ));
+    assert!(!scan.contains("for kind"), "the loop is in the script");
+    assert!(!scan.contains("dist-scan.py"));
+    assert!(scan.contains("VERSION: ${{ steps.ver.outputs.version }}"));
+}
+
+/// The script that the step calls reads the lists of the repository, names the three
+/// archives and scans each kind with dist-scan.py (tests/dist.rs runs it).
+#[test]
+fn the_scan_script_of_the_dist_job_names_the_archives_the_lists_and_the_scan() {
+    let sh = read("scripts/dist-scan-archives.sh");
     for archive in ["linux-x86_64", "windows-x86_64", "macos-universal"] {
-        assert!(scan.contains(&format!("={archive}")), "{archive}");
+        assert!(sh.contains(&format!("suffix={archive}")), "{archive}");
     }
     for list in [
-        "dist/manifest.txt",
-        "dist/external.files.sha256",
-        "dist/licences.txt",
+        "manifest.txt",
+        "external.files.sha256",
+        "licences.txt",
+        "open-sdk.files.sha256",
+        "open-sdk.symlinks",
     ] {
-        assert!(scan.contains(list), "{list}");
+        assert!(sh.contains(list), "{list}");
     }
-    // A scan that found a failure fails the job when the lists are real.
-    assert!(scan.contains("exit \"$rc\""));
+    assert!(sh.contains("python3 -I -B \"$scan_py\" --tree \"$tree\" --kind \"$kind\""));
+    assert!(sh.contains("scan_py=\"${DIST_SCAN_PY_FOR_TESTS:-$here/dist-scan.py}\""));
+    // No -e: a finding in one kind must not end the script before the others are
+    // scanned.
+    assert!(sh.contains("\nset -uo pipefail\n"));
+    assert!(!sh.contains("set -e") && !sh.contains("set -euo"));
 }
 
 /// check-release-workflow.py reads two things of ci.yml: the SHA that each
