@@ -3460,6 +3460,31 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         )),
         "{out}"
     );
+    // Every byte of the signature's range is accounted for (fix round 5):
+    // datasize widened to the end of a thin file, over 4 non-zero bytes after
+    // the SuperBlob (the review's forgery (a), in the fixtures' shape). The
+    // file is written as it is.
+    let mut widened = thin.clone();
+    let cmd = signature_command(&widened, 0, widened.len()).unwrap();
+    let wide = widened.len() - SIG_AT;
+    put32(&mut widened, cmd + 12, wide as u32);
+    widened[SIG_AT + 0x94..SIG_AT + 0x98].fill(0x55);
+    write_all(
+        &d,
+        &[("achc", macho_of("achc", &[CPU_ARM64], false, 2, true))],
+    );
+    std::fs::write(d.join("cirka"), &widened).unwrap();
+    let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "cirka: the arm64 slice's code signature has 4 non-zero bytes after its SuperBlob, \
+             from {:#x} to 0x1000 inside datasize (nothing signs them)",
+            SIG_AT + 0x94
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("Traceback"), "{out}");
     // The self-test's cases.
     let script = read("scripts/check-cross-artifacts.py");
     for want in [
@@ -3499,6 +3524,36 @@ fn the_checker_compares_the_code_signature_with_the_pages() {
         "macos signature: a blob present whose slot is not listed",
         "macos signature: overlapping fat entries",
         "macos signature: overlapping fat entries of a dylib",
+        "macos signature: a segment command shorter than its shape",
+        "macos signature: non-zero bytes after the SuperBlob, inside datasize",
+        "macos signature: datasize widened over non-zero bytes after the SuperBlob",
+        "macos signature: a blob of type",
+        "macos signature: an empty 8-byte CMS wrapper passes",
+        "macos signature: a CMS wrapper longer than 8 bytes",
+        "blob with a wrong magic",
+        "macos signature: two overlapping blobs",
+        "macos signature: zero gaps between the blobs pass",
+        "macos signature: a non-zero gap between",
+        "macos signature: junk in a CodeDirectory",
+        "macos signature: an identifier with no NUL",
+        "macos signature: a team identifier that overlaps the slots",
+        "macos signature: a non-zero linkage",
+        "macos signature: an identifier of 1025 bytes",
+        "macos signature: an identifier of 1000000 bytes",
+        "macos signature: a long identifier in both directories",
+        "macos signature: a team identifier of 65 bytes",
+        "macos signature: a team identifier of 1000000 bytes",
+        "macos signature: 8 special slots",
+        "macos signature: 40000 special slots",
+        "macos signature: 8 special slots in an alternate directory",
+        "macos signature: special slots 1 and 3 hold hashes of files, no blob",
+        "macos signature: a hash in special slot",
+        "macos signature: a hash in special slot 4 of an alternate directory",
+        "macos signature: a SuperBlob shorter than its last blob, last bytes zero",
+        "macos signature: a SuperBlob shorter than its last blob, last byte non-zero",
+        "macos signature: junk after the slots of an alternate directory",
+        "macos signature: an unsorted index with zero gaps passes",
+        "macos signature: an identifier that overlaps the slots",
     ] {
         assert!(script.contains(want), "the self-test lacks {want:?}");
     }
@@ -4530,7 +4585,7 @@ fn the_checker_keeps_moltenvk_within_its_macos_floor() {
     let (code, out) = check("moltenvk", &dir, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("install name @rpath/libMoltenVK.dylib, minos 12.0\n"),
+        out.contains("install name @rpath/libMoltenVK.dylib, minos 12.0; arm64 signature: SHA-256, 4096-byte pages, 1 page matches\n"),
         "{out}"
     );
     for (arm64, x86_64, why) in [
