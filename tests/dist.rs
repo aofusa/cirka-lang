@@ -1937,12 +1937,11 @@ fn scan_refuses_the_forbidden_names() {
 
 #[test]
 fn scan_refuses_the_forms_of_check_3_and_check_5_in_our_files() {
-    let forms: [(&str, String); 7] = [
+    let forms: [(&str, String); 6] = [
         ("a home directory path", home_path()),
         ("a macOS user directory", mac_path()),
         ("a Windows user directory", win_path()),
         ("an IPv4 address", ipv4()),
-        ("an ssh user@host", ssh_form()),
         ("an ssh command", ssh_form_without_a_dot()),
         ("an scp path", scp_form()),
     ];
@@ -2006,19 +2005,34 @@ fn scan_exempts_licence_texts_and_examples_from_the_ssh_form_only() {
     let c = Case::new();
     c.put(
         "share/licenses/cirka/LICENSE",
-        format!("by {}\n", ssh_form()).as_bytes(),
+        format!("by {}\n", scp_form()).as_bytes(),
     );
     c.put(
         "share/examples/hello.txt",
-        format!("mail {}\n", ssh_form()).as_bytes(),
+        format!("copy {}\n", scp_form()).as_bytes(),
     );
     assert_scan_passes(&c.run());
     // The same file holds a home directory path: that still fails.
     c.put(
         "share/licenses/cirka/LICENSE",
-        format!("by {} in {}\n", ssh_form(), home_path()).as_bytes(),
+        format!("by {} in {}\n", scp_form(), home_path()).as_bytes(),
     );
     assert_scan_fails(&c.run(), "3", "share/licenses/cirka/LICENSE");
+}
+
+#[test]
+fn scan_exempts_only_share_examples_and_share_licenses() {
+    // A directory that is merely called examples, anywhere else, is not.
+    for rel in [
+        "lib/foo/examples/x",
+        "examples/x",
+        "share/other/examples/x",
+        "share/licenses-extra/x",
+    ] {
+        let c = Case::new();
+        c.put(rel, format!("copy {}\n", scp_form()).as_bytes());
+        assert_scan_fails(&c.run(), "3", rel);
+    }
 }
 
 #[test]
@@ -2512,6 +2526,501 @@ fn scan_without_readelf_is_an_error_only_when_an_elf_is_there() {
     assert_scan_passes(&c.run());
 }
 
+// ---- the fixes of the review of dist-scan.py (FEAT-0347, R2 fix round 1) ----
+
+/// The bytes as UTF-16LE.
+fn utf16le(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+/// An `ar` member written by hand: `name` is the 16-byte name field.
+fn ar_member(name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut v = format!(
+        "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        0,
+        0,
+        0,
+        "100644",
+        payload.len()
+    )
+    .into_bytes();
+    assert_eq!(v.len(), 60);
+    v.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        v.push(b'\n');
+    }
+    v
+}
+
+fn ar_raw(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut v = b"!<arch>\n".to_vec();
+    for (name, payload) in members {
+        v.extend(ar_member(name, payload));
+    }
+    v
+}
+
+/// The path of a Microsoft CRT object, as a long name of an archive.
+const CRT_OBJ: &str = r"f:\dd\vctools\crt\vcstartup\src\misc\chkstk.obj";
+
+/// The file offset of the section header table of the helper's ELF64.
+fn elf_shoff(elf: &[u8]) -> usize {
+    u64::from_le_bytes(elf[40..48].try_into().unwrap()) as usize
+}
+
+#[test]
+fn scan_refuses_an_elf_with_a_broken_section_header_table() {
+    // The helper's ELF that needs GLIBC_2.34 passes; the same cut short by
+    // 100 bytes (the table is at the end) fails 6b, whatever readelf says.
+    let c = Case::new();
+    c.elf("bin/ok", &["GLIBC_2.34"]);
+    assert_scan_passes(&c.run());
+    let elf = std::fs::read(c.path("bin/ok")).unwrap();
+    let c = Case::new();
+    c.put("bin/cut", &elf[..elf.len() - 100]);
+    assert_scan_fails(&c.run(), "6b", "bin/cut");
+    // e_shoff = e_shnum = 0: an executable or shared object without sections.
+    let mut none = elf.clone();
+    none[40..48].fill(0);
+    none[60..62].fill(0);
+    let c = Case::new();
+    c.put("bin/none", &none);
+    assert_scan_fails(&c.run(), "6b", "bin/none");
+    // A header that is itself cut short.
+    let c = Case::new();
+    c.put("bin/stub", &elf[..30]);
+    assert_scan_fails(&c.run(), "6b", "bin/stub");
+}
+
+#[test]
+fn scan_resolves_symlinks_component_by_component() {
+    // `lib/d` points at the root: itself allowed; `d/../etc` from lib/e goes
+    // through it and leaves the tree (lexically it would stay in lib/).
+    let c = Case::new();
+    c.symlink("lib/d", "..");
+    c.symlink("lib/e", "d/../etc");
+    let out = c.run();
+    assert_scan_fails(&out, "links", "lib/e");
+    assert!(
+        !out.stdout
+            .lines()
+            .any(|l| l.starts_with("FAIL links lib/d:")),
+        "{}",
+        out.stdout
+    );
+    // A loop.
+    let c = Case::new();
+    c.symlink("lib/a", "b");
+    c.symlink("lib/b", "a");
+    let out = c.run();
+    assert_scan_fails(&out, "links", "lib/a");
+    assert_scan_fails(&out, "links", "lib/b");
+    // A link to itself.
+    let c = Case::new();
+    c.symlink("lib/self", "self");
+    assert_scan_fails(&c.run(), "links", "lib/self");
+    // A dangling link, and a link through a component that is not there.
+    let c = Case::new();
+    c.symlink("lib/dangling", "nothing");
+    c.symlink("lib/half", "cirkalang/missing/x");
+    let out = c.run();
+    assert_scan_fails(&out, "links", "lib/dangling");
+    assert_scan_fails(&out, "links", "lib/half");
+    // A chain that stays inside passes.
+    let c = Case::new();
+    c.symlink("lib/c1", "c2");
+    c.symlink("lib/c2", "cirkalang/core/Prelude.cirka");
+    c.symlink("lib/c3", "c1");
+    c.symlink("lib/deep/c4", "../c3");
+    assert_scan_passes(&c.run());
+    // A chain that ends at an absolute link fails at each link of it.
+    let c = Case::new();
+    c.symlink("lib/abs", "/usr");
+    c.symlink("lib/via", "abs/x");
+    let out = c.run();
+    assert_scan_fails(&out, "links", "lib/abs");
+    assert_scan_fails(&out, "links", "lib/via");
+    // Something that is not a directory on the way.
+    let c = Case::new();
+    c.symlink("lib/notdir", "cirkalang/core/Prelude.cirka/x");
+    assert_scan_fails(&c.run(), "links", "lib/notdir");
+}
+
+#[test]
+fn scan_compares_names_as_windows_unpacks_them() {
+    // Case and trailing dots and spaces do not hide a forbidden name.
+    let names: &[(&str, &str)] = &[
+        (".ENV", ".ENV"),
+        ("Id_rsa", "Id_rsa"),
+        (".env ", ".env "),
+        ("k.PEM.", "k.PEM."),
+        (".Git/x", ".Git"),
+        ("lib/Target./x", "lib/Target."),
+    ];
+    for (make, flagged) in names {
+        let c = Case::new();
+        c.put(make, b"x\n");
+        assert_scan_fails(&c.run(), "2", flagged);
+    }
+    // Check 4a: a Microsoft name with a trailing dot.
+    let c = Case::new();
+    c.put("lib/libcmt.lib.", b"x\n");
+    assert_scan_fails(&c.run(), "4a", "lib/libcmt.lib.");
+    let c = Case::new();
+    c.put("lib/KERNEL32.LIB ", b"x\n");
+    assert_scan_fails(&c.run(), "4a", "lib/KERNEL32.LIB ");
+}
+
+#[test]
+fn scan_refuses_compressed_files_whose_content_it_cannot_read() {
+    // A gzip file that holds a home directory path.
+    let c = Case::new();
+    c.put("lib/a.txt.gz", &gzip(home_path().as_bytes()));
+    let out = c.run();
+    assert_scan_fails(&out, "3", "lib/a.txt.gz");
+    assert!(
+        out.stdout
+            .contains("compressed; its content cannot be checked"),
+        "{}",
+        out.stdout
+    );
+    // The other magics, each with some filler.
+    let magics: &[(&str, &[u8])] = &[
+        ("zip", b"PK\x03\x04"),
+        ("empty zip", b"PK\x05\x06"),
+        ("spanned zip", b"PK\x07\x08"),
+        ("xz", b"\xfd7zXZ\x00"),
+        ("bzip2", b"BZh9"),
+        ("zstd", b"\x28\xb5\x2f\xfd"),
+        ("7z", b"7z\xbc\xaf\x27\x1c"),
+        ("lz4", b"\x04\x22\x4d\x18"),
+        ("rar", b"Rar!\x1a\x07\x00"),
+        ("compress", b"\x1f\x9d\x90"),
+        ("lzip", b"LZIP\x01"),
+    ];
+    for (name, magic) in magics {
+        let c = Case::new();
+        let mut bytes = magic.to_vec();
+        bytes.extend_from_slice(&[7u8; 40]);
+        c.put("lib/packed.bin", &bytes);
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 3 lib/packed.bin: compressed; ")),
+            "{name}:\n{}",
+            out.stdout
+        );
+    }
+    // Text that only starts like a magic word is not compressed.
+    let c = Case::new();
+    c.put("lib/plain.txt", b"BZh is only text here\n");
+    assert_scan_passes(&c.run());
+    // An ELF with a SHF_COMPRESSED section (.shstrtab, the fourth header).
+    let c0 = Case::new();
+    c0.elf("bin/ok", &["GLIBC_2.34"]);
+    let elf = std::fs::read(c0.path("bin/ok")).unwrap();
+    let mut packed = elf.clone();
+    let at = elf_shoff(&packed) + 3 * 64 + 8;
+    packed[at..at + 8].copy_from_slice(&0x800u64.to_le_bytes());
+    let c = Case::new();
+    c.put("bin/packed", &packed);
+    assert_scan_fails(&c.run(), "3", "bin/packed");
+    // A section called .zdebug* (the name of .dynstr, seven characters).
+    let mut z = elf.clone();
+    let name = z.windows(7).position(|w| w == b".dynstr").unwrap();
+    z[name..name + 7].copy_from_slice(b".zdebug");
+    let c = Case::new();
+    c.put("bin/zdebug", &z);
+    assert_scan_fails(&c.run(), "3", "bin/zdebug");
+    // A pinned file is checked by hash only: the ELF passes check 3.
+    let mut c = Case::new();
+    c.put("bin/packed", &packed);
+    c.external = format!("{}  bin/packed\n", sha256(&packed));
+    assert!(!c.run().stdout.lines().any(|l| l.starts_with("FAIL 3 ")),);
+}
+
+#[test]
+fn scan_reads_escaped_separators_and_the_utf16_strings_of_a_pe() {
+    // A Windows user directory in an escaped literal (doubled backslashes).
+    let c = Case::new();
+    let escaped = ["C:", "Users", "someone"].join("\\\\");
+    c.put("README.txt", format!("path = \"{escaped}\"\n").as_bytes());
+    assert_scan_fails(&c.run(), "3", "README.txt");
+    // A home directory path in JSON, with escaped slashes.
+    let c = Case::new();
+    let json = ["", "home", "runner"].join("\\/");
+    c.put("README.txt", format!("{{\"p\": \"{json}\"}}\n").as_bytes());
+    assert_scan_fails(&c.run(), "3", "README.txt");
+    // A macOS user directory with doubled slashes.
+    let c = Case::new();
+    let doubled = ["", "Users", "someone"].join("//");
+    c.put("README.txt", format!("p {doubled}\n").as_bytes());
+    assert_scan_fails(&c.run(), "3", "README.txt");
+    // UTF-16LE in a PE from the helper, at an odd offset: check 3 ...
+    let c = Case::new();
+    c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+    let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+    assert_scan_passes(&c.run());
+    pe.push(1);
+    let at = pe.len();
+    pe.extend(utf16le(&home_path()));
+    c.put("bin/cirka.exe", &pe);
+    let out = c.run();
+    assert_scan_fails(&out, "3", "bin/cirka.exe");
+    assert!(
+        out.stdout.contains(&format!("(UTF-16LE) at offset {at}")),
+        "{}",
+        out.stdout
+    );
+    // ... and check 5.
+    for (name, secret) in secrets() {
+        let c = Case::new();
+        c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+        let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+        pe.extend(utf16le(&secret));
+        c.put("bin/cirka.exe", &pe);
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 5 bin/cirka.exe: ")),
+            "{name}:\n{}",
+            out.stdout
+        );
+        assert_never_printed(&out);
+    }
+    // Short runs (fewer than 4 characters) are not strings.
+    let c = Case::new();
+    c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+    let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+    pe.extend(utf16le("/ho"));
+    c.put("bin/cirka.exe", &pe);
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_applies_the_three_cases_of_the_ssh_form() {
+    let at = |login: &str, host: &str| [login, host].join("@");
+    let refused = [
+        // (a) followed by : and a character (scp, rsync, git).
+        ("scp", format!("scp f {}:dir/x\n", at("deploy", "mac"))),
+        (
+            "git",
+            format!("{}:org/repo.git\n", at("git", "example.com")),
+        ),
+        // (b) later on the same line than ssh, sftp, rsync, ssh://.
+        ("ssh", format!("ssh -p 22 {}\n", at("deploy", "build1"))),
+        (
+            "sftp",
+            format!("sftp {}\n", at("deploy", "files.example.com")),
+        ),
+        ("rsync", format!("rsync -a x {}\n", at("deploy", "build1"))),
+        ("url", format!("ssh://{}/x\n", at("deploy", "build1"))),
+        // (c) a standalone login@host without a dot.
+        ("token", format!("go to {}\n", at("deploy", "mac"))),
+        ("quoted", format!("host = \"{}\"\n", at("deploy", "mac"))),
+        ("call", format!("({}, x)\n", at("deploy", "mac"))),
+    ];
+    for (name, text) in &refused {
+        let c = Case::new();
+        c.put("README.txt", text.as_bytes());
+        let out = c.run();
+        assert!(
+            out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 3 README.txt: ssh user@host form at offset ")),
+            "{name}:\n{}",
+            out.stdout
+        );
+        assert_scan_fails(&out, "3", "README.txt");
+    }
+    let passed = [
+        // An email with a dotted domain, outside (a) and (b).
+        ("email", format!("write to {}.\n", at("me", "example.com"))),
+        (
+            "email line",
+            format!("{} wrote it\n", at("me", "example.com")),
+        ),
+        // Not lower-case: a code pattern.
+        ("pattern", format!("f ({} x) = x\n", at("t", "Leaf"))),
+        ("pattern token", format!("{} x\n", at("t", "Leaf"))),
+        // ssh is on another line; the word is part of another word.
+        ("other line", format!("ssh\n{}\n", at("me", "example.com"))),
+        ("other word", format!("sshd {}\n", at("me", "example.com"))),
+        // A version after the @.
+        ("version", format!("{}\n", at("z3", "4.8.16"))),
+    ];
+    for (name, text) in &passed {
+        let c = Case::new();
+        c.put("README.txt", text.as_bytes());
+        let out = c.run();
+        assert!(
+            !out.stdout
+                .lines()
+                .any(|l| l.starts_with("FAIL 3 README.txt")),
+            "{name}:\n{}",
+            out.stdout
+        );
+    }
+    // More than 200 bytes after the word: (b) does not reach it.
+    let c = Case::new();
+    let far = format!("ssh {} {}\n", "x".repeat(250), at("me", "example.com"));
+    c.put("README.txt", far.as_bytes());
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_reads_an_ipv4_address_with_leading_zeros() {
+    let c = Case::new();
+    let zeros = ["010", "0", "0", "007"].join(".");
+    c.put("README.txt", format!("host {zeros} up\n").as_bytes());
+    assert_scan_fails(&c.run(), "3", "README.txt");
+    // Not inside a longer run of digits and dots, and not above 255.
+    let c = Case::new();
+    let longer = ["010", "0", "0", "007", "5"].join(".");
+    let big = ["0256", "1", "1", "1"].join(".");
+    c.put("README.txt", format!("v {longer} {big}\n").as_bytes());
+    assert_scan_passes(&c.run());
+}
+
+#[test]
+fn scan_reads_the_long_names_of_an_archive() {
+    // A GNU `/N` name without a `//` table, and an offset past the table.
+    let c = Case::new();
+    c.put("lib/u.lib", &ar_raw(&[("/0", b"o")]));
+    let out = c.run();
+    assert_scan_fails(&out, "4d", "lib/u.lib");
+    assert!(
+        out.stdout.contains("unreadable member name"),
+        "{}",
+        out.stdout
+    );
+    let c = Case::new();
+    let table = format!("{CRT_OBJ}/\n");
+    c.put(
+        "lib/u.lib",
+        &ar_raw(&[("//", table.as_bytes()), ("/999", b"o")]),
+    );
+    let out = c.run();
+    assert_scan_fails(&out, "4d", "lib/u.lib");
+    assert!(
+        out.stdout.contains("unreadable member name"),
+        "{}",
+        out.stdout
+    );
+    // llvm-lib writes NUL-ended names: the CRT object is found.
+    let c = Case::new();
+    let table = format!("{CRT_OBJ}\0plain.obj\0");
+    let second = format!("/{}", CRT_OBJ.len() + 1);
+    c.put(
+        "lib/u.lib",
+        &ar_raw(&[("//", table.as_bytes()), (second.as_str(), b"o")]),
+    );
+    assert_scan_passes(&c.run());
+    c.put(
+        "lib/u.lib",
+        &ar_raw(&[("//", table.as_bytes()), ("/0", b"o")]),
+    );
+    assert_scan_fails(&c.run(), "4d", "lib/u.lib");
+    // The same, with the GNU `/` and a newline as the end.
+    let c = Case::new();
+    let table = format!("plain.obj/\n{CRT_OBJ}/\n");
+    c.put(
+        "lib/u.lib",
+        &ar_raw(&[("//", table.as_bytes()), ("/11", b"o")]),
+    );
+    assert_scan_fails(&c.run(), "4d", "lib/u.lib");
+}
+
+#[test]
+fn scan_reads_an_archive_by_its_magic_and_refuses_a_thin_one() {
+    // Whatever the name: a Rust `.rlib`, a file without an extension.
+    let table = format!("{CRT_OBJ}/\n");
+    let crt = ar_raw(&[("//", table.as_bytes()), ("/0", b"o")]);
+    for rel in ["lib/libx.rlib", "lib/libx", "bin/tool"] {
+        let c = Case::new();
+        c.put(rel, &crt);
+        assert_scan_fails(&c.run(), "4d", rel);
+    }
+    // The copyright string in a member of such a file.
+    let c = Case::new();
+    c.put(
+        "lib/libx.rlib",
+        &ar_raw(&[("x.o", ms_copyright().as_bytes())]),
+    );
+    assert_scan_fails(&c.run(), "4d", "lib/libx.rlib");
+    // A thin archive: its members are not in the file.
+    for rel in ["lib/t.a", "lib/t.lib", "lib/t.bin"] {
+        let c = Case::new();
+        c.put(
+            rel,
+            b"!<thin>\n/               0           0     0     644     0         `\n",
+        );
+        let out = c.run();
+        assert_scan_fails(&out, "4d", rel);
+        assert!(
+            out.stdout
+                .contains("thin archive: its members are not in the file"),
+            "{}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn scan_finds_the_short_forms_of_the_microsoft_copyright_in_a_pe() {
+    let name = ["Micro", "soft"].concat();
+    let forms = [
+        format!("(c) {name}"),
+        format!("(C) {}", name.to_uppercase()),
+        format!("\u{a9} {name}"),
+        format!("\u{a9}{}", name.to_lowercase()),
+    ];
+    for form in &forms {
+        for (enc, bytes) in [
+            ("utf-8", form.as_bytes().to_vec()),
+            ("utf-16le", utf16le(form)),
+        ] {
+            let c = Case::new();
+            c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+            let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+            pe.extend_from_slice(&bytes);
+            c.put("bin/cirka.exe", &pe);
+            let out = c.run();
+            assert!(
+                out.stdout
+                    .lines()
+                    .any(|l| l.starts_with("FAIL 4d bin/cirka.exe: PE: Microsoft copyright")),
+                "{enc}:\n{}",
+                out.stdout
+            );
+        }
+    }
+    // The name alone is not a copyright string.
+    let c = Case::new();
+    c.pe("bin/cirka.exe", &["KERNEL32.dll"]);
+    let mut pe = std::fs::read(c.path("bin/cirka.exe")).unwrap();
+    pe.extend_from_slice(format!("built for {name} systems").as_bytes());
+    c.put("bin/cirka.exe", &pe);
+    assert_scan_passes(&c.run());
+}
+
 #[test]
 fn the_cross_artifact_checker_still_passes_its_self_test() {
     // scripts/dist-scan.py loads scripts/check-cross-artifacts.py by path for
@@ -2552,7 +3061,9 @@ fn the_scan_sources_hold_none_of_the_forms_they_look_for() {
             for run in runs {
                 let parts: Vec<&str> = run.split('.').collect();
                 assert!(
-                    !parts.windows(4).any(|w| w.iter().all(|p| !p.is_empty())),
+                    !parts
+                        .windows(4)
+                        .any(|w| w.iter().all(|p| (1..=3).contains(&p.len()))),
                     "{rel} holds four dot-separated numbers: {line}"
                 );
             }
