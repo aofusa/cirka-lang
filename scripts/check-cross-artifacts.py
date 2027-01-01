@@ -4988,10 +4988,11 @@ def self_test():
     z3_inputs = importlib.util.module_from_spec(z3_spec)
     z3_spec.loader.exec_module(z3_inputs)
 
-    def z3_pe(dlls, machine=PE_MACHINE_X86_64, subsystem=PE_SUBSYSTEM_CONSOLE):
+    def z3_pe(dlls, machine=PE_MACHINE_X86_64, subsystem=PE_SUBSYSTEM_CONSOLE, magic=0x20B):
         data = bytearray(z3_inputs.make_pe(list(dlls)))
         pe = struct.unpack_from("<I", data, 0x3C)[0]
         struct.pack_into("<H", data, pe + 4, machine)
+        struct.pack_into("<H", data, pe + 24, magic)
         struct.pack_into("<H", data, pe + 24 + 68, subsystem)
         return bytes(data)
 
@@ -5049,6 +5050,12 @@ def self_test():
     expect("windows-z3 refuses a GUI program", "FAIL z3.exe: subsystem 2, expected 3 (console)" in got, True)
     got = z3_dir(z3_built, z3_pe(z3_dlls, machine=0x14C), z3_license)
     expect("windows-z3 refuses an i386 PE", "FAIL z3.exe: machine 0x014c, expected 0x8664 (x86-64)" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls, magic=0x10B), z3_license)
+    expect(
+        "windows-z3 refuses a PE32 file with the x86-64 machine",
+        "FAIL z3.exe: optional header magic 0x10b, expected 0x20b (PE32+)" in got,
+        True,
+    )
     got = z3_dir(z3_built, z3_pe(["api-ms-win-crt-runtime-l1-1-0.dll"]), z3_license)
     expect("windows-z3 needs KERNEL32.dll", "FAIL z3.exe: does not import KERNEL32.dll" in got, True)
     got = z3_dir(z3_built, z3_pe(["KERNEL32.dll"]), z3_license)
@@ -5075,6 +5082,26 @@ def self_test():
         got.endswith("\n  | CMake Error at CMakeLists.txt:2 (project):\n  | ninja: build stopped: subcommand failed."),
         True,
     )
+    # The layout of a failed file since fix 1: `errors:`, the distinct error
+    # lines, then the tail of the log. Only the first line decides; the rest
+    # is printed as it is.
+    z3_failed2 = (
+        b"failed\nerrors:\n"
+        b"FAILED: CMakeFiles/x.dir/a.cpp.obj\n"
+        b"a.h:1:2: error: no member named 'get' in 'lp::m<T>'\n"
+        b"[12/800] building\nninja: build stopped: subcommand(s) failed.\n"
+    )
+    got = z3_dir(z3_failed2)
+    expect(
+        "windows-z3 failed with the errors section fails and prints it",
+        got.startswith("FAIL z3-build.txt: failed: z3 for Windows was not built")
+        and got.count("FAIL ") == 1
+        and "\n  | errors:\n  | FAILED: CMakeFiles/x.dir/a.cpp.obj\n  | a.h:1:2: error: no member named 'get' in 'lp::m<T>'\n" in got
+        and got.endswith("\n  | ninja: build stopped: subcommand(s) failed."),
+        True,
+    )
+    got = z3_dir(z3_failed2, allow_missing=True)
+    expect("windows-z3 failed with the errors section passes with --allow-missing", not got.startswith("FAIL ") and "  | errors:" in got, True)
     got = z3_dir(z3_failed, allow_missing=True)
     expect(
         "windows-z3 failed passes with --allow-missing",

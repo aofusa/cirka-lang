@@ -106,8 +106,10 @@
 #             runs the first on the Windows host (15-gpu-and-remote.md §3.3)
 #   --z3-windows <build|skip>
 #             windows-z3 only, passed as Z3_WINDOWS: `build` (the default)
-#             fetches the source and builds z3.exe; `skip` fetches and builds
-#             nothing, and the only output is z3-build.txt (`skipped`)
+#             fetches the source and builds z3.exe; `skip` neither fetches
+#             the z3 source nor builds z3 (the llvm-mingw stage under it still
+#             is built, as the build of the stage `z3-artifact` needs it), and
+#             the only output is z3-build.txt (`skipped`)
 #
 # Every run also writes DIR/commit.txt: the short commit of this tree
 # (`git rev-parse --short HEAD`), which it passes to the build as
@@ -381,7 +383,11 @@ fi
 # dist-products.sh --from refuses an empty commit.txt of any system, so the
 # gap is seen.
 commit="$(git rev-parse --short HEAD 2>/dev/null || true)"
-if [ -n "$commit" ]; then
+# windows-z3 builds no achc and passes no CIRKA_COMMIT: it says nothing of it
+# (it still writes commit.txt at the end).
+if [ "$os" = windows-z3 ]; then
+    :
+elif [ -n "$commit" ]; then
     echo "build-cross: commit $commit (CIRKA_COMMIT)"
 else
     echo "build-cross: no commit from git: achc will say unknown (commit.txt is left empty)" >&2
