@@ -8,6 +8,18 @@
 # docker/Dockerfile.windows-mingw; nothing here runs a program.
 #
 #   scripts/build-mingw-layout.sh PREFIX
+#   scripts/build-mingw-layout.sh --sysroot-only PREFIX
+#   scripts/build-mingw-layout.sh --print-lists
+#
+# The tools, the shared libraries, the links and the builtins below are read
+# from the [linux-x86_64] part of dist/llvm-tools.txt, the list that
+# scripts/dist-archive.sh (FEAT-0347 R5a) reads too (its `made-link`, the
+# ld64.lld link that no release has, is not made here, so that the output of
+# this script does not change). --print-lists prints what was read and exits.
+# --sysroot-only writes only PREFIX/lib/cirka/sysroot/ (the 13 files, with the
+# libmingwex.a made as below, and the checks of it), which is the part that
+# dist-archive.sh takes from here instead of copying the code; it needs only
+# LLVM_MINGW, and runs that release's llvm-ar and llvm-nm.
 #
 # Needs (the stage sets them):
 #   LLVM_MINGW  the unpacked llvm-mingw release ([llvm-mingw] of
@@ -15,6 +27,7 @@
 #   CIRKA_BIN   the Linux `cirka` (the release build)
 #   RT_MSVC     the runtime for x86_64-pc-windows-msvc: cirka_rt.lib and
 #               debug/cirka_rt.lib
+# (--sysroot-only needs LLVM_MINGW alone.)
 #
 # Writes PREFIX (removed first):
 #   bin/cirka                          a copy of CIRKA_BIN, not a symbolic
@@ -66,20 +79,65 @@ die() {
     exit 1
 }
 
-prefix=${1:?usage: scripts/build-mingw-layout.sh PREFIX}
+# D1a's closure of the Linux tools (FEAT-0350): the five tools and the two
+# shared libraries, the two links and the builtins, from the [linux-x86_64]
+# part of the list that dist-archive.sh reads too. Lines of `made-link` are
+# not ours; every path must have the directory that its kind has here.
+tool_list=dist/llvm-tools.txt
+tools=()
+libs=()
+links=()
+builtins=
+read_tool_list() {
+    local part="" kind a b extra
+    [ -f "$tool_list" ] || die "no $tool_list"
+    while read -r kind a b extra; do
+        case $kind in
+            "" | "#"*) continue ;;
+            \[*\]) part=${kind#[}; part=${part%]}; continue ;;
+        esac
+        [ "$part" = linux-x86_64 ] || continue
+        [ -z "$extra" ] || die "$tool_list: too many words on the line of $kind $a"
+        case $kind in
+            tool) case $a in bin/?*) tools+=("${a#bin/}") ;; *) die "$tool_list: tool $a is not in bin/" ;; esac ;;
+            lib) case $a in lib/?*) libs+=("${a#lib/}") ;; *) die "$tool_list: lib $a is not in lib/" ;; esac ;;
+            link)
+                case $a in bin/?*) ;; *) die "$tool_list: link $a is not in bin/" ;; esac
+                [ -n "$b" ] || die "$tool_list: link $a has no target"
+                links+=("${a#bin/}:$b")
+                ;;
+            made-link) ;;
+            builtins) builtins=$a ;;
+            *) die "$tool_list: unknown kind $kind" ;;
+        esac
+    done < "$tool_list"
+    [ "${#tools[@]}" -gt 0 ] && [ "${#libs[@]}" -gt 0 ] && [ "${#links[@]}" -gt 0 ] && [ -n "$builtins" ] \
+        || die "$tool_list has no complete [linux-x86_64] part"
+}
+read_tool_list
+
+if [ "${1:-}" = --print-lists ]; then
+    echo "tools=${tools[*]}"
+    echo "libs=${libs[*]}"
+    echo "links=${links[*]}"
+    echo "builtins=$builtins"
+    exit 0
+fi
+sysroot_only=0
+if [ "${1:-}" = --sysroot-only ]; then
+    sysroot_only=1
+    shift
+fi
+
+prefix=${1:?usage: scripts/build-mingw-layout.sh [--sysroot-only] PREFIX}
 : "${LLVM_MINGW:?set LLVM_MINGW}"
-: "${CIRKA_BIN:?set CIRKA_BIN}"
-: "${RT_MSVC:?set RT_MSVC}"
+if [ "$sysroot_only" = 0 ]; then
+    : "${CIRKA_BIN:?set CIRKA_BIN}"
+    : "${RT_MSVC:?set RT_MSVC}"
+fi
 lm=$LLVM_MINGW
 msvc=x86_64-pc-windows-msvc
 sysroot_name=x86_64-w64-mingw32
-
-# D1a's closure of the Linux tools (FEAT-0350): the five tools and the two
-# shared libraries; the two links.
-tools=(clang-23 lld llvm-ar llvm-nm llvm-objcopy)
-libs=(libLLVM.so.23.1 libclang-cpp.so.23.1)
-links=(clang:clang-23 ld.lld:lld)
-builtins=lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
 
 # The 13 files of the sysroot's lib/ (23 §4.5's table; the builtins are the
 # 14th and live in clang's resource directory). Nothing else goes in: the
@@ -109,38 +167,50 @@ EXPECTED_REFERRERS=(
     lib64_libmingwex_a-ctanl.o
 )
 
-for f in "${tools[@]/#/$lm/bin/}" "${libs[@]/#/$lm/lib/}" "$lm/$builtins" "$removed_list" \
-    "$CIRKA_BIN" "$RT_MSVC/cirka_rt.lib" "$RT_MSVC/debug/cirka_rt.lib" lib/cirkalang/core/Prelude.cirka; do
-    [ -f "$f" ] || die "no $f"
-done
+if [ "$sysroot_only" = 1 ]; then
+    for f in "$lm/bin/llvm-ar" "$lm/bin/llvm-nm" "$removed_list"; do
+        [ -f "$f" ] || die "no $f"
+    done
+else
+    for f in "${tools[@]/#/$lm/bin/}" "${libs[@]/#/$lm/lib/}" "$lm/$builtins" "$removed_list" \
+        "$CIRKA_BIN" "$RT_MSVC/cirka_rt.lib" "$RT_MSVC/debug/cirka_rt.lib" lib/cirkalang/core/Prelude.cirka; do
+        [ -f "$f" ] || die "no $f"
+    done
+fi
 for f in "${sysroot_files[@]}"; do
     case $f in *.dll.a) die "$f is an import library of a DLL (§4.5 ships none)" ;; esac
     [ -f "$lm/$sysroot_name/lib/$f" ] || die "no $lm/$sysroot_name/lib/$f"
 done
-for l in "${links[@]}"; do
-    [ -L "$lm/bin/${l%%:*}" ] || die "$lm/bin/${l%%:*} is not a symbolic link"
-    [ "$(readlink "$lm/bin/${l%%:*}")" = "${l#*:}" ] \
-        || die "$lm/bin/${l%%:*} points to $(readlink "$lm/bin/${l%%:*}"), not ${l#*:}"
-done
+if [ "$sysroot_only" = 0 ]; then
+    for l in "${links[@]}"; do
+        [ -L "$lm/bin/${l%%:*}" ] || die "$lm/bin/${l%%:*} is not a symbolic link"
+        [ "$(readlink "$lm/bin/${l%%:*}")" = "${l#*:}" ] \
+            || die "$lm/bin/${l%%:*} points to $(readlink "$lm/bin/${l%%:*}"), not ${l#*:}"
+    done
+fi
 
 rm -rf "$prefix"
 llvm="$prefix/libexec/llvm"
-mkdir -p "$prefix/bin" "$llvm/bin" "$llvm/lib/clang/23/lib/windows" \
-    "$prefix/lib/cirka/rt/$msvc/debug" "$prefix/lib/cirka/sysroot"
+mkdir -p "$prefix/lib/cirka/sysroot"
 
-# A copy, not a link: `current_exe` of a link's target would leave PREFIX.
-install -m 755 "$CIRKA_BIN" "$prefix/bin/cirka"
+if [ "$sysroot_only" = 0 ]; then
+    mkdir -p "$prefix/bin" "$llvm/bin" "$llvm/lib/clang/23/lib/windows" \
+        "$prefix/lib/cirka/rt/$msvc/debug"
 
-for f in "${tools[@]}"; do
-    install -m 755 "$lm/bin/$f" "$llvm/bin/$f"
-done
-for l in "${links[@]}"; do
-    cp -P "$lm/bin/${l%%:*}" "$llvm/bin/${l%%:*}"
-done
-for f in "${libs[@]}"; do
-    install -m 755 "$lm/lib/$f" "$llvm/lib/$f"
-done
-install -m 644 "$lm/$builtins" "$llvm/$builtins"
+    # A copy, not a link: `current_exe` of a link's target would leave PREFIX.
+    install -m 755 "$CIRKA_BIN" "$prefix/bin/cirka"
+
+    for f in "${tools[@]}"; do
+        install -m 755 "$lm/bin/$f" "$llvm/bin/$f"
+    done
+    for l in "${links[@]}"; do
+        cp -P "$lm/bin/${l%%:*}" "$llvm/bin/${l%%:*}"
+    done
+    for f in "${libs[@]}"; do
+        install -m 755 "$lm/lib/$f" "$llvm/lib/$f"
+    done
+    install -m 644 "$lm/$builtins" "$llvm/$builtins"
+fi
 
 # The sysroot: the 13 files, nothing else (§4.5).
 sys_lib="$prefix/lib/cirka/sysroot/$sysroot_name/lib"
@@ -215,6 +285,11 @@ want=$({ echo "./$sysroot_name"; echo "./$sysroot_name/lib"; for f in "${sysroot
 [ "$got" = "$want" ] || die "the sysroot holds [$got], expected [$want]"
 [ ! -e "$sys_lib/libunwind.dll.a" ] || die "libunwind.dll.a is in the sysroot"
 
+if [ "$sysroot_only" = 1 ]; then
+    echo "build-mingw-layout: the sysroot is in $prefix/lib/cirka/sysroot"
+    exit 0
+fi
+
 install -m 644 "$RT_MSVC/cirka_rt.lib" "$prefix/lib/cirka/rt/$msvc/cirka_rt.lib"
 install -m 644 "$RT_MSVC/debug/cirka_rt.lib" "$prefix/lib/cirka/rt/$msvc/debug/cirka_rt.lib"
 
@@ -226,7 +301,7 @@ done
 
 # The tools are exactly D1a's closure: nothing more, nothing less.
 got=$(ls -1 "$llvm/bin" | LC_ALL=C sort | tr '\n' ' ')
-want=$(printf '%s\n' "${tools[@]}" clang ld.lld | LC_ALL=C sort | tr '\n' ' ')
+want=$(printf '%s\n' "${tools[@]}" "${links[@]%%:*}" | LC_ALL=C sort | tr '\n' ' ')
 [ "$got" = "$want" ] || die "libexec/llvm/bin holds [$got], expected [$want]"
 got=$(ls -1 "$llvm/lib" | LC_ALL=C sort | tr '\n' ' ')
 want=$(printf '%s\n' "${libs[@]}" clang | LC_ALL=C sort | tr '\n' ' ')

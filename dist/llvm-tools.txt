@@ -1,0 +1,69 @@
+# dist/llvm-tools.txt: the files that the archives take from the pinned llvm-mingw
+# release (dist/pins.toml [llvm-mingw]; FEAT-0347 R5a, FEAT-0350 D1a;
+# docs/design/23-distribution.md 8.1 to 8.3). One list for the two scripts that read it:
+# scripts/build-mingw-layout.sh (the [linux-x86_64] part) and scripts/dist-archive.sh
+# (all parts). The closure of each host is the set of tools that `cirka` calls and of the
+# shared libraries that they need (D1a's static check): nothing else is taken.
+#
+# Format: plain text, read line by line; blank lines and lines that start with # are
+# ignored (a comment never follows an entry). A line `[NAME]` starts the part of one host,
+# named as the pin is (`<os>-<cpu>`). Every other line is
+#
+#   tool PATH         an executable of the release
+#   lib PATH          a shared library that the tools need
+#   link PATH TARGET  a symbolic link that the release has: the script checks that it is
+#                     there and points to TARGET (a name in the same directory)
+#   made-link PATH TARGET
+#                     a symbolic link that the release does NOT have: dist-archive.sh
+#                     makes it (build-mingw-layout.sh does not)
+#   builtins PATH     the compiler-rt builtins library of the release (23 8.1)
+#
+# PATH is relative to the release's top directory (`bin/...`, `lib/...`), written with `/`,
+# with no `..`. In the archive a file goes to `libexec/llvm/<PATH>`. A `tool` is in `bin/`
+# and a `lib` is in `lib/`, except in the Windows part, where the DLLs are in `bin/` next
+# to the programs.
+
+[linux-x86_64]
+# clang is a link to clang-23 and ld.lld to lld (D1a). The RUNPATH of the tools is
+# $ORIGIN/../lib. ld64.lld is in no release: lld is one program that works by its name.
+tool bin/clang-23
+tool bin/lld
+tool bin/llvm-ar
+tool bin/llvm-nm
+tool bin/llvm-objcopy
+lib lib/libLLVM.so.23.1
+lib lib/libclang-cpp.so.23.1
+link bin/clang clang-23
+link bin/ld.lld lld
+made-link bin/ld64.lld lld
+# The one part of clang's resource directory that the mingw form needs (___chkstk_ms).
+builtins lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+
+[windows-x86_64]
+# The 10 files of D1a. clang.exe only calls clang-23.exe. A zip has no links: ld.lld.exe is
+# the linker itself. The DLLs are in bin/ beside the programs.
+tool bin/clang.exe
+tool bin/clang-23.exe
+tool bin/ld.lld.exe
+tool bin/llvm-ar.exe
+tool bin/llvm-nm.exe
+tool bin/llvm-objcopy.exe
+lib bin/libLLVM-23.dll
+lib bin/libclang-cpp.dll
+lib bin/libc++.dll
+lib bin/libunwind.dll
+builtins lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a
+
+[macos-universal]
+# The LC_RPATH of the tools is @loader_path/../lib. Every file has the x86_64 and the
+# arm64 slice. No builtins: the macOS archive does not link Windows programs (23 8.3).
+tool bin/clang-23
+tool bin/lld
+tool bin/llvm-ar
+tool bin/llvm-nm
+tool bin/llvm-objcopy
+lib lib/libLLVM.23.1.dylib
+lib lib/libclang-cpp.23.1.dylib
+link bin/clang clang-23
+link bin/ld.lld lld
+made-link bin/ld64.lld lld
