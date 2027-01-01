@@ -11,12 +11,30 @@
 #       size    the size in bytes,
 #       sha256  the SHA-256 of the file, lower-case hex.
 #   `os` is linux, windows or macos; `cpu` is x86_64, arm64 or universal.
+#   [<group>-source]           a source archive (FEAT-0347 R6a): one archive, with no
+#                              `<os>-<cpu>` table. Its keys are `version`, `release`
+#                              (the tag), `commit` (the tag's commit, 40 hex digits),
+#                              `top` (the one top directory of the archive), and
+#                              `file`, `url`, `size` and `sha256` as above.
+#   With TOML's dotted keys, [z3-4.8.16-source] reads as `z3-4` -> `8` -> `16-source`,
+#   beside [z3-4.8.16] (`z3-4` -> `8` -> `16`, R5b1); a reader looks the tables up
+#   by those keys, or by the header's text.
 #
 # Where the SHA-256 came from:
 #   [llvm-mingw]  computed with sha256sum on the downloaded file; it equals the digest that
 #                 GitHub shows for the release asset (the release publishes no checksum file).
 #   [z3*]         computed with sha256sum on the downloaded file; these older releases
 #                 publish no digest to compare with.
+#   [z3-4.8.16-source]
+#                 (R6a, 2027-01-01) measured on two downloads: the URL of the pin and
+#                 GitHub's codeload address of the same tag gave the same bytes. The
+#                 tag is lightweight: it names the commit directly. The archive is
+#                 GitHub's `git archive` of the tag: its pax header's comment is the
+#                 commit, and it has one top directory, `top`, which holds
+#                 LICENSE.txt. GitHub makes these archives on request and could one
+#                 day serve other bytes: the build then fails at the check (the stage
+#                 `z3` of docker/Dockerfile.windows-mingw), and the pin is renewed
+#                 with a ticket, never silently.
 #   [open-sdk]    (D3, FEAT-0352) the size and SHA-256 are those of 23-distribution.md 5.3,
 #                 read from the release's SHA256SUMS. The URL is GitHub's scheme for the
 #                 release asset (tag = the short commit). The CI image (`Dockerfile`)
@@ -132,6 +150,21 @@ file = "z3-4.8.16-arm64-osx-10.16.zip"
 url = "https://github.com/Z3Prover/z3/releases/download/z3-4.8.16/z3-4.8.16-arm64-osx-10.16.zip"
 size = 32081732
 sha256 = "8620fe43563f8442b2bc4457ef7f8a73404e67296f65734899bd1b18cd8930c3"
+
+# The source of the Windows z3 (FEAT-0347 R6a; 23-distribution.md 3, 8.3): the official
+# Windows asset above ships Microsoft's C++ runtime (msvcp140, vcruntime140), which no
+# archive may carry, so the stage `z3` of docker/Dockerfile.windows-mingw builds z3.exe
+# from this archive with llvm-mingw (scripts/build-cross.sh windows-z3 reads the pin and
+# passes it; the stage checks `size` and `sha256` before it unpacks).
+[z3-4.8.16-source]
+version = "4.8.16"
+release = "z3-4.8.16"
+commit = "312e037458e18fbd203287e187752dcc751101dd"
+top = "z3-z3-4.8.16"
+file = "z3-z3-4.8.16.tar.gz"
+url = "https://github.com/Z3Prover/z3/archive/refs/tags/z3-4.8.16.tar.gz"
+size = 5223980
+sha256 = "75f95e09f3f35fef746e571d5ec88a4efba27f1bc8f1a0ef1117167486ec3dc6"
 
 # The last 4.8.x, also with all four assets (an alternative to [z3-4.8.16]; it is farther from
 # 4.8.12, so it is not the nearest). Not used: ADR-422 chose [z3-4.8.16]; kept on record only.

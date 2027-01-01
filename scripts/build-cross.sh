@@ -3,7 +3,8 @@
 # it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
 # §3.2). Run on the host (Docker is needed; not inside the dev container).
 #
-#   scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|linux> [--out DIR] [--runtime] [--tests]
+#   scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|windows-z3|linux> [--out DIR] [--runtime] [--tests]
+#                          [--sdk open|bundled] [--z3-windows build|skip]
 #
 #   windows   docker/Dockerfile.windows (cargo-xwin):
 #             cirka.exe achc.exe
@@ -41,6 +42,22 @@
 #             builds in any case (scripts/dist-products.sh reads it there;
 #             without --runtime the calls and the files are the same as
 #             before)
+#   windows-z3
+#             the stages `z3` and `z3-artifact` of docker/Dockerfile.windows-mingw
+#             (FEAT-0347 R6a; 23-distribution.md 3, 8.3), after its `artifact`
+#             (windows-mingw builds none of them): z3 for Windows, built from
+#             the source archive of [z3-4.8.16-source] in dist/pins.toml with the
+#             pinned llvm-mingw and no Microsoft file. This script reads the
+#             url, size, sha256, top and commit of that table and passes them
+#             as Z3_SOURCE_URL, Z3_SOURCE_SIZE, Z3_SOURCE_SHA256, Z3_SOURCE_TOP
+#             and Z3_SOURCE_COMMIT (the image checks the archive against them
+#             before it unpacks it), with the LLVM major of windows-mingw.
+#             Outputs z3-build.txt, whose first line is built, failed or
+#             skipped (a failed configure or build does not fail the image: the
+#             file then holds the end of its log), and z3.exe and LICENSE.txt
+#             (z3's) when it is `built`. Takes none of --runtime, --tests and
+#             --sdk; check it with check-cross-artifacts.py windows-z3
+#             [--allow-missing]
 #   linux     docker/Dockerfile.linux (FEAT-0347, R4; 23-distribution.md 6.1):
 #             the Linux cirka and the runtime for x86_64-unknown-linux-gnu,
 #             built on ubuntu:22.04 (the floor of glibc 2.34 the Linux
@@ -87,6 +104,12 @@
 #             (the .exe files with SDL3.dll beside them) and the solitaire,
 #             tests-win/gui/solitaire_sdl.exe (FEAT-0338). scripts/win-run-tests.ps1
 #             runs the first on the Windows host (15-gpu-and-remote.md §3.3)
+#   --z3-windows <build|skip>
+#             windows-z3 only, passed as Z3_WINDOWS: `build` (the default)
+#             fetches the source and builds z3.exe; `skip` neither fetches
+#             the z3 source nor builds z3 (the llvm-mingw stage under it still
+#             is built, as the build of the stage `z3-artifact` needs it), and
+#             the only output is z3-build.txt (`skipped`)
 #
 # Every run also writes DIR/commit.txt: the short commit of this tree
 # (`git rev-parse --short HEAD`), which it passes to the build as
@@ -94,9 +117,10 @@
 # .git). check-cross-artifacts.py looks for these bytes in achc's binary (the
 # systems with an achc), and dist-products.sh --from compares the file with
 # the HEAD of the checkout it runs in (all three systems; linux has no achc
-# and takes no CIRKA_COMMIT). The file is empty when git failed.
+# and takes no CIRKA_COMMIT, nor does windows-z3). The file is empty when git
+# failed.
 #
-# `docker build --target artifact`, then `docker create`, `docker cp` and
+# `docker build --target artifact` (windows-z3: `--target z3-artifact`), then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
 # operation not permitted`). The image this run tags is removed at the end;
 # nothing else is pruned or removed (the build cache and the other images
@@ -107,7 +131,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|linux> [--out DIR] [--runtime] [--tests] [--sdk open|bundled]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos|windows-mingw-trial|windows-mingw|windows-z3|linux> [--out DIR] [--runtime] [--tests] [--sdk open|bundled] [--z3-windows build|skip]" >&2
 }
 
 os=""
@@ -116,9 +140,11 @@ runtime=0
 tests=0
 sdk=""
 sdk_given=0
+z3_windows=""
+z3_given=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        windows | macos | windows-mingw-trial | windows-mingw | linux)
+        windows | macos | windows-mingw-trial | windows-mingw | windows-z3 | linux)
             [ -z "$os" ] || { usage; exit 2; }
             os="$1"
             ;;
@@ -138,6 +164,16 @@ while [ "$#" -gt 0 ]; do
         --sdk=*)
             sdk="${1#--sdk=}"
             sdk_given=1
+            ;;
+        --z3-windows)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            z3_windows="$2"
+            z3_given=1
+            shift
+            ;;
+        --z3-windows=*)
+            z3_windows="${1#--z3-windows=}"
+            z3_given=1
             ;;
         --tests)
             tests=1
@@ -171,6 +207,26 @@ if [ "$os" = linux ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
     usage
     exit 2
 fi
+if [ "$os" = windows-z3 ] && { [ "$runtime" = 1 ] || [ "$tests" = 1 ]; }; then
+    echo "build-cross: windows-z3 takes neither --runtime nor --tests (it builds z3.exe alone)" >&2
+    usage
+    exit 2
+fi
+# z3 for Windows (FEAT-0347 R6a): `build` unless --z3-windows says `skip`.
+if [ "$z3_given" = 1 ] && [ "$os" != windows-z3 ]; then
+    echo "build-cross: --z3-windows is for windows-z3 only" >&2
+    usage
+    exit 2
+fi
+[ "$z3_given" = 1 ] || z3_windows=build
+case "$z3_windows" in
+    build | skip) ;;
+    *)
+        echo "build-cross: --z3-windows is build or skip, not '$z3_windows'" >&2
+        usage
+        exit 2
+        ;;
+esac
 if [ "$tests" = 1 ] && [ "$os" != windows ]; then
     echo "build-cross: --tests is for windows only" >&2
     usage
@@ -183,6 +239,8 @@ case "$os" in
     macos) files=(cirka achc) ;;
     windows-mingw-trial) files=() ;;
     linux) files=() ;;
+    # z3-build.txt first, then z3.exe and LICENSE.txt if it says `built`.
+    windows-z3) files=() ;;
 esac
 
 # The Rust version is written once, in rust-toolchain.toml; the Dockerfiles
@@ -194,9 +252,10 @@ channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 # CIRKA_LLVM_VERSION when set, else `ARG LLVM_VERSION=` of ./Dockerfile. The
 # mingw form takes no LLVM of the dev image (its clang is llvm-mingw's), but
 # its image checks that the pinned release has this major version, which the
-# driver compares.
+# driver compares. windows-z3 builds on the same stage of that image, with
+# the same check.
 extra=()
-if [ "$os" = windows ] || [ "$os" = windows-mingw ]; then
+if [ "$os" = windows ] || [ "$os" = windows-mingw ] || [ "$os" = windows-z3 ]; then
     # CIRKA_LLVM_VERSION (as compose.yaml and the CI scripts read it) when
     # set and not empty; else the default of the Dockerfile.
     llvm="${CIRKA_LLVM_VERSION:-}"
@@ -215,6 +274,22 @@ if [ "$os" = windows ] || [ "$os" = windows-mingw ]; then
         extra=(--build-arg "LLVM_VERSION=$llvm")
     fi
 fi
+
+# The value of `key` in the table [`table`] of dist/pins.toml (a string in
+# double quotes, or a number): `pin open-sdk.macos-universal url`. The table
+# is found by the text of its header line, so a dotted name such as
+# z3-4.8.16-source is read as it is written.
+pin() {
+    awk -v table="[$1]" -v key="$2" '
+        /^\[/ { in_table = ($0 == table); next }
+        in_table && $1 == key && $2 == "=" {
+            v = $0
+            sub(/^[^=]*=[ \t]*/, "", v)
+            gsub(/^"|"[ \t]*$/, "", v)
+            print v
+            exit
+        }' dist/pins.toml
+}
 
 # The macOS SDK of the build (FEAT-0354). `open` takes the Open SDK of the
 # pin in dist/pins.toml: the fetch is checked in the image against these three
@@ -238,22 +313,10 @@ if [ "$os" = macos ]; then
     [ -n "$sdk" ] || sdk=open
     extra=(--build-arg "MACOS_SDK=$sdk")
     if [ "$sdk" = open ]; then
-        # The value of `key` in the table [open-sdk.macos-universal] of
-        # dist/pins.toml (a string in double quotes, or a number).
-        pin() {
-            awk -v key="$1" '
-                /^\[/ { in_table = ($0 == "[open-sdk.macos-universal]"); next }
-                in_table && $1 == key && $2 == "=" {
-                    v = $0
-                    sub(/^[^=]*=[ \t]*/, "", v)
-                    gsub(/^"|"[ \t]*$/, "", v)
-                    print v
-                    exit
-                }' dist/pins.toml
-        }
-        sdk_url="$(pin url)"
-        sdk_size="$(pin size)"
-        sdk_sha256="$(pin sha256)"
+        # The table [open-sdk.macos-universal] of dist/pins.toml.
+        sdk_url="$(pin open-sdk.macos-universal url)"
+        sdk_size="$(pin open-sdk.macos-universal size)"
+        sdk_sha256="$(pin open-sdk.macos-universal sha256)"
         case "$sdk_url" in
             https://*) ;;
             *) echo "build-cross: no https url in [open-sdk.macos-universal] of dist/pins.toml" >&2; exit 1 ;;
@@ -272,6 +335,45 @@ if [ "$os" = macos ]; then
     fi
 fi
 
+# The source of z3 for Windows (FEAT-0347 R6a): the table [z3-4.8.16-source]
+# of dist/pins.toml, read and checked here as the Open SDK's is (also with
+# --z3-windows skip, which fetches nothing: a broken pin is seen at once).
+# The image checks the archive against these values before it unpacks it.
+if [ "$os" = windows-z3 ]; then
+    z3_url="$(pin z3-4.8.16-source url)"
+    z3_size="$(pin z3-4.8.16-source size)"
+    z3_sha256="$(pin z3-4.8.16-source sha256)"
+    z3_commit="$(pin z3-4.8.16-source commit)"
+    z3_top="$(pin z3-4.8.16-source top)"
+    case "$z3_url" in
+        https://*) ;;
+        *) echo "build-cross: no https url in [z3-4.8.16-source] of dist/pins.toml" >&2; exit 1 ;;
+    esac
+    case "$z3_size" in
+        "" | *[!0-9]*) echo "build-cross: no size in [z3-4.8.16-source] of dist/pins.toml" >&2; exit 1 ;;
+    esac
+    case "$z3_sha256" in
+        *[!0-9a-f]* | "") echo "build-cross: no sha256 in [z3-4.8.16-source] of dist/pins.toml" >&2; exit 1 ;;
+    esac
+    [ "${#z3_sha256}" = 64 ] || { echo "build-cross: the sha256 in [z3-4.8.16-source] of dist/pins.toml is not 64 hex digits" >&2; exit 1; }
+    case "$z3_commit" in
+        *[!0-9a-f]* | "") echo "build-cross: no commit in [z3-4.8.16-source] of dist/pins.toml" >&2; exit 1 ;;
+    esac
+    [ "${#z3_commit}" = 40 ] || { echo "build-cross: the commit in [z3-4.8.16-source] of dist/pins.toml is not 40 hex digits" >&2; exit 1; }
+    case "$z3_top" in
+        "" | .* | -* | *[!A-Za-z0-9._-]*) echo "build-cross: no top (a plain directory name) in [z3-4.8.16-source] of dist/pins.toml" >&2; exit 1 ;;
+    esac
+    echo "build-cross: z3 for Windows: $z3_windows (the source of [z3-4.8.16-source] in dist/pins.toml: $z3_size bytes, sha256 $z3_sha256)"
+    extra+=(
+        --build-arg "Z3_WINDOWS=$z3_windows"
+        --build-arg "Z3_SOURCE_URL=$z3_url"
+        --build-arg "Z3_SOURCE_SIZE=$z3_size"
+        --build-arg "Z3_SOURCE_SHA256=$z3_sha256"
+        --build-arg "Z3_SOURCE_TOP=$z3_top"
+        --build-arg "Z3_SOURCE_COMMIT=$z3_commit"
+    )
+fi
+
 # The commit that `achc --version` prints (BUG-0351). The images have no .git
 # (.dockerignore), so the build gets it as CIRKA_COMMIT, for every system that
 # builds an achc (not linux: its image builds none and takes no CIRKA_COMMIT;
@@ -281,7 +383,11 @@ fi
 # dist-products.sh --from refuses an empty commit.txt of any system, so the
 # gap is seen.
 commit="$(git rev-parse --short HEAD 2>/dev/null || true)"
-if [ -n "$commit" ]; then
+# windows-z3 builds no achc and passes no CIRKA_COMMIT: it says nothing of it
+# (it still writes commit.txt at the end).
+if [ "$os" = windows-z3 ]; then
+    :
+elif [ -n "$commit" ]; then
     echo "build-cross: commit $commit (CIRKA_COMMIT)"
 else
     echo "build-cross: no commit from git: achc will say unknown (commit.txt is left empty)" >&2
@@ -299,8 +405,9 @@ cleanup() {
 trap cleanup EXIT
 
 # linux builds no achc and always builds its runtimes: its image takes only the
-# Rust channel.
-if [ "$os" = linux ]; then
+# Rust channel. windows-z3 builds neither achc nor a runtime: the same (its
+# LLVM major and its pin are in `extra`).
+if [ "$os" = linux ] || [ "$os" = windows-z3 ]; then
     common=(--build-arg "RUST_CHANNEL=$channel")
 else
     # windows-mingw builds its runtime in any case (the stage `rust`): its
@@ -310,10 +417,17 @@ else
     common=(--build-arg "RUST_CHANNEL=$channel" --build-arg "BUILD_RUNTIME=$build_runtime" --build-arg "CIRKA_COMMIT=$commit")
 fi
 
-echo "==> docker build docker/Dockerfile.$os (target artifact)"
+# z3 for Windows is two stages of the mingw image (after its `artifact`).
+dockerfile="docker/Dockerfile.$os"
+target=artifact
+if [ "$os" = windows-z3 ]; then
+    dockerfile=docker/Dockerfile.windows-mingw
+    target=z3-artifact
+fi
+echo "==> docker build $dockerfile (target $target)"
 docker build \
-    -f "docker/Dockerfile.$os" \
-    --target artifact \
+    -f "$dockerfile" \
+    --target "$target" \
     "${common[@]}" \
     ${extra[@]+"${extra[@]}"} \
     -t "$tag" \
@@ -358,6 +472,9 @@ if [ "$os" = linux ]; then
     rm -f "${out:?}/bin/cirka"
     rm -rf "${out:?}/lib/cirka/rt"
 fi
+if [ "$os" = windows-z3 ]; then
+    rm -f "${out:?}/z3-build.txt" "${out:?}/z3.exe" "${out:?}/LICENSE.txt"
+fi
 cid="$(docker create "$tag")"
 for f in ${files[@]+"${files[@]}"}; do
     docker cp "$cid:/$f" "$out/$f"
@@ -376,6 +493,27 @@ if [ "$os" = linux ]; then
     mkdir -p "$out/bin" "$out/lib/cirka"
     docker cp "$cid:/bin/cirka" "$out/bin/cirka"
     docker cp "$cid:/lib/cirka/rt" "$out/lib/cirka/rt"
+fi
+if [ "$os" = windows-z3 ]; then
+    # What the stage did is the first line of z3-build.txt: z3.exe and z3's
+    # LICENSE.txt are in the image only when it is `built`. `failed` and
+    # `skipped` are not errors of this script (the checker decides); any other
+    # line is.
+    docker cp "$cid:/z3-build.txt" "$out/z3-build.txt"
+    z3_status="$(sed -n 1p "$out/z3-build.txt")"
+    case "$z3_status" in
+        built)
+            docker cp "$cid:/z3.exe" "$out/z3.exe"
+            docker cp "$cid:/LICENSE.txt" "$out/LICENSE.txt"
+            ;;
+        failed | skipped)
+            echo "note: z3 for Windows was not built ($z3_status): $out/z3-build.txt" >&2
+            ;;
+        *)
+            echo "build-cross: the first line of z3-build.txt is '$z3_status', not built, failed or skipped" >&2
+            exit 1
+            ;;
+    esac
 fi
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"

@@ -7,6 +7,7 @@ library only; nothing is executed.
     python3 -I scripts/check-cross-artifacts.py windows-mingw DIR --list tests/cirkalang/windows-smoke.txt
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
     python3 -I scripts/check-cross-artifacts.py linux DIR [--readelf PATH]
+    python3 -I scripts/check-cross-artifacts.py windows-z3 DIR [--allow-missing]
     python3 -I scripts/check-cross-artifacts.py sdl3 DIR
     python3 -I scripts/check-cross-artifacts.py moltenvk DIR
     python3 -I scripts/check-cross-artifacts.py --self-test
@@ -211,6 +212,27 @@ CXXABI_ (GLIBC_ABI_DT_RELR, which needs glibc 2.36 or later, GLIBC_PRIVATE,
 CXXABI_TM_1, ...). It fails when `readelf` is missing (`--readelf PATH`
 names it). There is no achc and no commit.txt
 check: the Linux image builds neither into the archive.
+
+windows-z3 (FEAT-0347 R6a; docs/design/23-distribution.md sections 3 and
+8.3): DIR of `build-cross.sh windows-z3`, what the stage `z3` of
+docker/Dockerfile.windows-mingw made. The first line of DIR/z3-build.txt must
+be exactly `built`, `failed` or `skipped`. `built`: DIR/z3.exe is a console
+PE32+ for x86-64 (machine 0x8664, subsystem 3) each of whose imported DLLs
+(the delay-load table too) is refused with its reason when it is on the refused
+list of the mingw form (vcruntime*, msvcp*, msvcrt.dll, ucrtbased.dll,
+libunwind*, libc++*, libwinpthread*, libgcc_s_*, libstdc++-*) or is another
+Visual C++ runtime (msvcr*, concrt*, vccorlib*), and otherwise must be on the
+list of a user's program of that form (api-ms-win-crt-*, ucrtbase.dll,
+KERNEL32.dll, bcrypt.dll; section 4.2) or in Z3_WINDOWS_EXTRA_DLLS (system
+DLLs that a CI build of z3.exe measured; empty until then), or it fails and is
+named; KERNEL32.dll and a UCRT DLL must be among them. The ok line lists the
+DLLs, sorted. DIR/LICENSE.txt is not empty and holds `MIT License` (z3's).
+`failed` and `skipped`: z3 for Windows was not built, and neither DIR/z3.exe
+nor DIR/LICENSE.txt may be there. Without --allow-missing the check then fails
+and names the status (for `failed` with the lines of the build log that the
+file holds after its first line); with --allow-missing an ok line says so and
+that the Windows archive will have no z3. There is no commit.txt check: z3.exe
+is not built from this tree.
 
 windows-mingw also checks DIR/rt/ when there is one (`build-cross.sh
 windows-mingw --runtime`): rt/x86_64-pc-windows-msvc/cirka_rt.lib and
@@ -518,6 +540,14 @@ def read(path):
             return f.read()
     except OSError as e:
         raise Bad(f"cannot read: {e.strerror}")
+
+
+def whole(rx, text, flags=0):
+    """rx over all of text: the result of a search for rx anchored at both
+    ends (None when the whole text does not fit it), as in scripts/dist-scan.py."""
+    if isinstance(rx, str):
+        rx = re.compile(rx, flags)
+    return re.compile(r"\A(?:" + rx.pattern + r")\Z", rx.flags).search(text)
 
 
 def u16(data, off):
@@ -2245,6 +2275,116 @@ def check_mingw_compiler(path, extra=()):
     if bad:
         raise Bad("has " + "; ".join(bad))
     return f"PE x86-64 console, {len(data)} bytes, {len(dlls)} DLLs ({', '.join(dlls)}), no DWARF"
+
+
+# z3 for Windows (FEAT-0347 R6a; docs/design/23-distribution.md sections 3
+# and 8.3): the stage `z3` of docker/Dockerfile.windows-mingw builds z3.exe
+# from the pinned source with llvm-mingw and writes z3-build.txt, whose first
+# line is one of these (z3.exe and LICENSE.txt are there only for `built`).
+Z3_WINDOWS_STATUSES = ("built", "failed", "skipped")
+# The DLLs that z3.exe may import beyond the list of a user's program of the
+# mingw form (MINGW_ALLOWED_DLLS and MINGW_ALLOWED_PREFIXES), lower case:
+# system DLLs only, each added when a CI build of z3.exe has measured it.
+# Empty: the first CI build (2027-01-01) imports only KERNEL32.dll and 13
+# api-ms-win-crt-* DLLs of the UCRT, all on the mingw form's list.
+Z3_WINDOWS_EXTRA_DLLS = ()
+# Refused before either list is looked at, each with its reason: the refused
+# DLLs of the mingw form (Microsoft's C and C++ runtimes, llvm-mingw's and
+# GCC's DLLs) less the two entries that are about cirka.exe's list (the other
+# api-ms-win-core-* forwarders and ntdll.dll are system DLLs, which
+# Z3_WINDOWS_EXTRA_DLLS may take), and the other Visual C++ runtimes of
+# FORBIDDEN_PREFIXES. The first prefix that fits gives the reason (msvcrt.dll
+# comes before msvcr).
+Z3_WINDOWS_REFUSED_HINTS = MINGW_COMPILER_REFUSED_HINTS + (
+    ("msvcr", "an older Visual C++ C runtime (a link with Microsoft's files)"),
+    ("concrt", "the Visual C++ concurrency runtime (a link with Microsoft's files)"),
+    ("vccorlib", "the Visual C++ runtime (a link with Microsoft's files)"),
+)
+Z3_WINDOWS_UCRT_DLL = "ucrtbase.dll"
+Z3_WINDOWS_LICENSE_MARK = b"MIT License"
+
+
+def z3_windows_dll_problem(name):
+    """Why z3.exe may not import the DLL `name` (any case), or None when it
+    may: a refused DLL with its reason, else the list of a user's program of
+    the mingw form with Z3_WINDOWS_EXTRA_DLLS."""
+    low = name.lower()
+    for prefix, hint in Z3_WINDOWS_REFUSED_HINTS:
+        if low.startswith(prefix):
+            return f"{name}: {hint}"
+    if low in MINGW_ALLOWED_DLLS or low.startswith(MINGW_ALLOWED_PREFIXES) or low in Z3_WINDOWS_EXTRA_DLLS:
+        return None
+    return f"{name}: neither on the list of a user's program (23-distribution.md section 4.2) nor in Z3_WINDOWS_EXTRA_DLLS"
+
+
+def check_z3_windows_exe(path):
+    """z3.exe: a console PE32+ for x86-64 whose imports follow
+    [`z3_windows_dll_problem`], with KERNEL32.dll and a UCRT DLL among them;
+    the line gives the size and the DLLs, sorted (the names a measured build
+    would add to Z3_WINDOWS_EXTRA_DLLS are read from it)."""
+    data = read(path)
+    dlls = console_pe_dlls(data)
+    bad = [p for p in map(z3_windows_dll_problem, dlls) if p]
+    if bad:
+        raise Bad("imports DLLs that z3.exe may not import: " + "; ".join(bad))
+    low = [d.lower() for d in dlls]
+    if REQUIRED_DLL not in low:
+        raise Bad("does not import KERNEL32.dll (an empty or unexpected import table)")
+    if not any(d.startswith(MINGW_CRT_PREFIX) or d == Z3_WINDOWS_UCRT_DLL for d in low):
+        raise Bad("imports no UCRT DLL (api-ms-win-crt-* or ucrtbase.dll)")
+    names = sorted(set(dlls), key=lambda d: (d.lower(), d))
+    return f"PE x86-64 console, {len(data)} bytes, {len(names)} DLLs: {', '.join(names)}"
+
+
+def check_z3_windows_license(path):
+    """z3's LICENSE.txt: not empty, and it holds `MIT License`."""
+    data = read(path)
+    if not data.strip():
+        raise Bad("empty (z3's LICENSE.txt is its MIT License)")
+    if Z3_WINDOWS_LICENSE_MARK not in data:
+        raise Bad("does not hold 'MIT License' (z3's LICENSE.txt does)")
+    return f"{len(data)} bytes, holds 'MIT License'"
+
+
+def check_windows_z3(root, allow_missing=False):
+    """DIR of build-cross.sh windows-z3 (see the docstring): [(path, error or
+    None, note)]. A status that is not `built` fails unless `allow_missing`;
+    z3.exe and LICENSE.txt must then be absent."""
+    status_path = os.path.join(root, "z3-build.txt")
+    exe = os.path.join(root, "z3.exe")
+    lic = os.path.join(root, "LICENSE.txt")
+    try:
+        text = read(status_path).decode("utf-8", "replace")
+    except Bad as e:
+        return [(status_path, f"{e} (the stage z3 of docker/Dockerfile.windows-mingw always writes it)", None)]
+    # The first line exactly: split at "\n" only, so that a "\r" stays in it.
+    status, _, rest = text.partition("\n")
+    if status not in Z3_WINDOWS_STATUSES:
+        return [(status_path, f"the first line is {status!r}, not one of {', '.join(Z3_WINDOWS_STATUSES)}", None)]
+    if status == "built":
+        out = [(status_path, None, "built")]
+        for path, check in ((exe, check_z3_windows_exe), (lic, check_z3_windows_license)):
+            try:
+                out.append((path, None, check(path)))
+            except Bad as e:
+                out.append((path, str(e), None))
+        return out
+    out = [
+        (path, f"is there, but z3-build.txt says {status} (the stage writes it only for a build that succeeded)", None)
+        for path in (exe, lic)
+        if os.path.lexists(path)
+    ]
+    log = ""
+    if status == "failed":
+        lines = rest.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()
+        log = "".join(f"\n  | {line}" for line in lines)
+    if allow_missing:
+        out.append((status_path, None, f"{status}: z3 for Windows was not built, and the Windows archive will have no z3 (--allow-missing){log}"))
+    else:
+        out.append((status_path, f"{status}: z3 for Windows was not built (--allow-missing accepts this: the Windows archive then has no z3){log}", None))
+    return out
 
 
 def check_commit(root, binary):
@@ -4838,6 +4978,172 @@ def self_test():
         expect("linux pic-debug runtime without the debug text", "pic-debug: lacks the text 'cirka debug runtime: '" in got, True)
         got = linux_dir(at_floor, archives={"": rt_ar("release", marked=True)})
         expect("linux release runtime with the debug text", "release: holds the text 'cirka debug runtime: '" in got, True)
+
+    # windows-z3 (FEAT-0347 R6a): the files of build-cross.sh windows-z3. The
+    # PE files are those of tests/dist/make_inputs.py, with the machine or the
+    # subsystem changed where a case needs it.
+    here = os.path.dirname(os.path.abspath(__file__))
+    z3_spec = importlib.util.spec_from_file_location(
+        "make_inputs_z3", os.path.join(here, "..", "tests", "dist", "make_inputs.py")
+    )
+    z3_inputs = importlib.util.module_from_spec(z3_spec)
+    z3_spec.loader.exec_module(z3_inputs)
+
+    def z3_pe(dlls, machine=PE_MACHINE_X86_64, subsystem=PE_SUBSYSTEM_CONSOLE, magic=0x20B):
+        data = bytearray(z3_inputs.make_pe(list(dlls)))
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        struct.pack_into("<H", data, pe + 4, machine)
+        struct.pack_into("<H", data, pe + 24, magic)
+        struct.pack_into("<H", data, pe + 24 + 68, subsystem)
+        return bytes(data)
+
+    def z3_dir(status, exe=None, license=None, allow_missing=False):
+        """The lines of check_windows_z3 on a directory with these files
+        (z3-build.txt, z3.exe, LICENSE.txt; None leaves one out)."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, data in (("z3-build.txt", status), ("z3.exe", exe), ("LICENSE.txt", license)):
+                if data is not None:
+                    with open(os.path.join(d, name), "wb") as f:
+                        f.write(data)
+            lines = []
+            for path, err, ok in check_windows_z3(d, allow_missing):
+                rel = os.path.relpath(path, d)
+                lines.append(f"FAIL {rel}: {err}" if err else f"ok   {rel}: {ok}")
+            return "\n".join(lines)
+
+    z3_license = b"Z3\nCopyright (c) Microsoft Corporation\nAll rights reserved.\n\nMIT License\n"
+    z3_dlls = [
+        "KERNEL32.dll",
+        "api-ms-win-crt-stdio-l1-1-0.dll",
+        "api-ms-win-crt-runtime-l1-1-0.dll",
+        "api-ms-win-crt-heap-l1-1-0.dll",
+    ]
+    z3_built = b"built\n"
+    got = z3_dir(z3_built, z3_pe(z3_dlls), z3_license)
+    expect("windows-z3 clean PE passes", "FAIL" not in got and got.count("ok   ") == 3, True)
+    expect(
+        "windows-z3 prints the sorted DLL list",
+        "4 DLLs: api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll, api-ms-win-crt-stdio-l1-1-0.dll, KERNEL32.dll" in got,
+        True,
+    )
+    got = z3_dir(z3_built, z3_pe(z3_dlls + ["ucrtbase.dll", "bcrypt.dll"]), z3_license)
+    expect("windows-z3 allows ucrtbase.dll and bcrypt.dll", "FAIL" not in got, True)
+    for label, name, hint in (
+        ("windows-z3 refuses MSVCP140.dll", "MSVCP140.dll", "the Visual C++ runtime"),
+        ("windows-z3 refuses VCRUNTIME140.dll", "VCRUNTIME140.dll", "the Visual C++ runtime"),
+        ("windows-z3 refuses msvcrt.dll", "msvcrt.dll", "the old C runtime"),
+        ("windows-z3 refuses libwinpthread-1.dll", "libwinpthread-1.dll", "thread library DLL"),
+        ("windows-z3 refuses libc++.dll", "libc++.dll", "C++ library DLL"),
+        ("windows-z3 refuses libunwind.dll", "libunwind.dll", "unwinder DLL"),
+        ("windows-z3 refuses ucrtbased.dll", "ucrtbased.dll", "the debug UCRT"),
+        ("windows-z3 refuses msvcr120.dll", "msvcr120.dll", "an older Visual C++ C runtime"),
+    ):
+        got = z3_dir(z3_built, z3_pe(z3_dlls + [name]), z3_license)
+        expect(label, f"FAIL z3.exe: imports DLLs that z3.exe may not import: {name}: " in got and hint in got, True)
+    # GMP's DLL (the build has no GMP): outside both lists, and never a system DLL.
+    got = z3_dir(z3_built, z3_pe(z3_dlls + ["libgmp-10.dll"]), z3_license)
+    expect(
+        "windows-z3 names a DLL outside the lists",
+        "FAIL z3.exe: imports DLLs that z3.exe may not import: libgmp-10.dll: neither on the list of a user's program" in got,
+        True,
+    )
+    got = z3_dir(z3_built, z3_pe(z3_dlls, subsystem=2), z3_license)
+    expect("windows-z3 refuses a GUI program", "FAIL z3.exe: subsystem 2, expected 3 (console)" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls, machine=0x14C), z3_license)
+    expect("windows-z3 refuses an i386 PE", "FAIL z3.exe: machine 0x014c, expected 0x8664 (x86-64)" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls, magic=0x10B), z3_license)
+    expect(
+        "windows-z3 refuses a PE32 file with the x86-64 machine",
+        "FAIL z3.exe: optional header magic 0x10b, expected 0x20b (PE32+)" in got,
+        True,
+    )
+    got = z3_dir(z3_built, z3_pe(["api-ms-win-crt-runtime-l1-1-0.dll"]), z3_license)
+    expect("windows-z3 needs KERNEL32.dll", "FAIL z3.exe: does not import KERNEL32.dll" in got, True)
+    got = z3_dir(z3_built, z3_pe(["KERNEL32.dll"]), z3_license)
+    expect("windows-z3 needs a UCRT DLL", "FAIL z3.exe: imports no UCRT DLL" in got, True)
+    got = z3_dir(z3_built, b"\x7fELF, not a PE file", z3_license)
+    expect("windows-z3 z3.exe that is no PE", "FAIL z3.exe: not a PE file (no MZ)" in got, True)
+    got = z3_dir(z3_built, None, z3_license)
+    expect("windows-z3 built without z3.exe fails", "FAIL z3.exe: cannot read" in got and "ok   LICENSE.txt" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls), None)
+    expect("windows-z3 built without LICENSE.txt fails", "FAIL LICENSE.txt: cannot read" in got and "ok   z3.exe" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls), b"Apache License\n")
+    expect("windows-z3 LICENSE.txt without MIT License fails", "FAIL LICENSE.txt: does not hold 'MIT License'" in got, True)
+    got = z3_dir(z3_built, z3_pe(z3_dlls), b" \n")
+    expect("windows-z3 empty LICENSE.txt fails", "FAIL LICENSE.txt: empty" in got, True)
+    z3_failed = b"failed\nCMake Error at CMakeLists.txt:2 (project):\nninja: build stopped: subcommand failed.\n"
+    got = z3_dir(z3_failed)
+    expect(
+        "windows-z3 failed fails without --allow-missing",
+        got.startswith("FAIL z3-build.txt: failed: z3 for Windows was not built") and got.count("FAIL") == 1,
+        True,
+    )
+    expect(
+        "windows-z3 failed prints the stored log lines",
+        got.endswith("\n  | CMake Error at CMakeLists.txt:2 (project):\n  | ninja: build stopped: subcommand failed."),
+        True,
+    )
+    # The layout of a failed file since fix 1: `errors:`, the distinct error
+    # lines, then the tail of the log. Only the first line decides; the rest
+    # is printed as it is.
+    z3_failed2 = (
+        b"failed\nerrors:\n"
+        b"FAILED: CMakeFiles/x.dir/a.cpp.obj\n"
+        b"a.h:1:2: error: no member named 'get' in 'lp::m<T>'\n"
+        b"[12/800] building\nninja: build stopped: subcommand(s) failed.\n"
+    )
+    got = z3_dir(z3_failed2)
+    expect(
+        "windows-z3 failed with the errors section fails and prints it",
+        got.startswith("FAIL z3-build.txt: failed: z3 for Windows was not built")
+        and got.count("FAIL ") == 1
+        and "\n  | errors:\n  | FAILED: CMakeFiles/x.dir/a.cpp.obj\n  | a.h:1:2: error: no member named 'get' in 'lp::m<T>'\n" in got
+        and got.endswith("\n  | ninja: build stopped: subcommand(s) failed."),
+        True,
+    )
+    got = z3_dir(z3_failed2, allow_missing=True)
+    expect("windows-z3 failed with the errors section passes with --allow-missing", not got.startswith("FAIL ") and "  | errors:" in got, True)
+    got = z3_dir(z3_failed, allow_missing=True)
+    expect(
+        "windows-z3 failed passes with --allow-missing",
+        got.startswith("ok   z3-build.txt: failed: z3 for Windows was not built, and the Windows archive will have no z3")
+        and "FAIL" not in got,
+        True,
+    )
+    got = z3_dir(b"skipped\n")
+    expect(
+        "windows-z3 skipped fails without --allow-missing",
+        got == "FAIL z3-build.txt: skipped: z3 for Windows was not built (--allow-missing accepts this: the Windows archive then has no z3)",
+        True,
+    )
+    got = z3_dir(b"skipped\n", allow_missing=True)
+    expect(
+        "windows-z3 skipped passes with --allow-missing",
+        got == "ok   z3-build.txt: skipped: z3 for Windows was not built, and the Windows archive will have no z3 (--allow-missing)",
+        True,
+    )
+    got = z3_dir(z3_failed, z3_pe(z3_dlls), allow_missing=True)
+    expect("windows-z3 failed with z3.exe present fails", "FAIL z3.exe: is there, but z3-build.txt says failed" in got, True)
+    got = z3_dir(b"skipped\n", None, z3_license)
+    expect(
+        "windows-z3 skipped with LICENSE.txt present fails",
+        "FAIL LICENSE.txt: is there, but z3-build.txt says skipped" in got and got.count("FAIL") == 2,
+        True,
+    )
+    for label, status in (
+        ("windows-z3 bad status line fails", b"built ok\n"),
+        ("windows-z3 status line with a carriage return fails", b"built\r\n"),
+        ("windows-z3 status in capitals fails", b"BUILT\n"),
+        ("windows-z3 empty status file fails", b""),
+    ):
+        got = z3_dir(status, z3_pe(z3_dlls), z3_license, allow_missing=True)
+        expect(label, got.startswith("FAIL z3-build.txt: the first line is ") and "\n" not in got, True)
+    got = z3_dir(None)
+    expect("windows-z3 without z3-build.txt fails", got.startswith("FAIL z3-build.txt: cannot read"), True)
+    # What a measured build adds: lower-case DLL names that no refusal holds back.
+    for name in Z3_WINDOWS_EXTRA_DLLS:
+        expect(f"windows-z3 extra DLL {name!r} is a lower-case DLL name", bool(whole(r"[a-z0-9][a-z0-9._-]*\.dll", name)), True)
+        expect(f"windows-z3 extra DLL {name!r} is not refused", z3_windows_dll_problem(name), None)
     if not failed:
         print("ok   self-test")
     return failed
@@ -4849,7 +5155,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "os",
-        choices=["windows", "windows-mingw", "macos", "linux", "sdl3", "moltenvk"],
+        choices=["windows", "windows-mingw", "windows-z3", "macos", "linux", "sdl3", "moltenvk"],
         help="sdl3, moltenvk: DIR is the sdl3/ or moltenvk/ directory itself",
     )
     ap.add_argument("dir")
@@ -4867,6 +5173,11 @@ def main(argv):
         help="linux: the readelf to run (default: the first on PATH); the check fails when there is none",
     )
     ap.add_argument(
+        "--allow-missing",
+        action="store_true",
+        help="windows-z3: a z3-build.txt that says failed or skipped passes (the Windows archive then has no z3)",
+    )
+    ap.add_argument(
         "--no-commit-check",
         action="store_true",
         help="leave out the commit.txt check: for the tests of the other checks "
@@ -4881,6 +5192,19 @@ def main(argv):
         ap.error("--list is for windows-mingw only")
     if args.readelf and args.os != "linux":
         ap.error("--readelf is for linux only")
+    if args.allow_missing and args.os != "windows-z3":
+        ap.error("--allow-missing is for windows-z3 only")
+    if args.os == "windows-z3":
+        if args.tests or args.runtime:
+            ap.error("windows-z3 takes no --tests or --runtime")
+        bad = 0
+        for path, err, ok in check_windows_z3(args.dir, args.allow_missing):
+            if err:
+                bad += 1
+                print(f"FAIL {path}: {err}")
+            else:
+                print(f"ok   {path}: {ok}")
+        return 1 if bad else 0
     if args.os == "linux":
         if args.tests or args.runtime:
             ap.error("linux takes no --tests or --runtime (its runtimes are always checked)")

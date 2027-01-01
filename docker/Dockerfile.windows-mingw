@@ -2,11 +2,13 @@
 # Real Windows programs linked in the mingw form (FEAT-0351, D2, unit 2;
 # docs/design/23-distribution.md §4.2, §4.3, §8.1). Built by
 # scripts/build-cross.sh windows-mingw (CI: `ci-cross: windows-mingw`),
-# never run. The last stage `artifact` holds /tests-win/ (unit 2) and
+# never run. The stage `artifact` holds /tests-win/ (unit 2) and
 # /cirka.exe and /achc.exe (unit 3), which the script copies out with
 # `docker create` and `docker cp` (and /maps, unit 4b); scripts/check-cross-artifacts.py
 # windows-mingw checks them and scripts/win-run-tests.ps1 runs /tests-win on
-# the Windows host.
+# the Windows host. The two stages after it, `z3` and `z3-artifact`, are z3
+# for Windows (FEAT-0347 R6a), which only scripts/build-cross.sh windows-z3
+# builds (`--target z3-artifact`): no stage up to `artifact` depends on them.
 #
 # No Microsoft file: every stage starts from ubuntu:24.04, not from the
 # cargo-xwin image of docker/Dockerfile.windows, and none inherits, copies or
@@ -59,6 +61,11 @@
 #               builds a program whose C file needs a pseudo relocation: it
 #               must fail, and link with `-Wl,--enable-runtime-pseudo-reloc`
 #   artifact    FROM scratch: /tests-win/ /cirka.exe /achc.exe /maps/ /rt/
+#   z3          FROM llvm-mingw: z3.exe built from the pinned source archive
+#               ([z3-4.8.16-source] of dist/pins.toml) with llvm-mingw's
+#               clang, and /out/z3-build.txt, whose first line is built,
+#               failed or skipped (section 9 below)
+#   z3-artifact FROM scratch: /z3-build.txt, and /z3.exe /LICENSE.txt when built
 
 # ==========================================
 # 1. Tools
@@ -300,3 +307,216 @@ COPY --from=maps /maps/ /maps/
 # --runtime copies /rt out (dist-products.sh takes it from there).
 COPY --from=rust /rt/msvc /rt/x86_64-pc-windows-msvc/
 ENTRYPOINT ["/tests-win/none"]
+
+# ==========================================
+# 9. z3 for Windows (FEAT-0347 R6a)
+# ==========================================
+# z3.exe for the Windows archive (23-distribution.md sections 3 and 8.3),
+# built from source: the official Windows asset imports Microsoft's C++
+# runtime DLLs, which no archive carries. Only scripts/build-cross.sh
+# windows-z3 builds this stage and the next (`--target z3-artifact`); none of
+# the stages above depends on them, so `--target artifact` (windows-mingw)
+# builds and outputs what it did before.
+#
+# - The source is the archive of [z3-4.8.16-source] in dist/pins.toml, whose
+#   values build-cross.sh passes as Z3_SOURCE_URL, Z3_SOURCE_SIZE,
+#   Z3_SOURCE_SHA256, Z3_SOURCE_TOP and Z3_SOURCE_COMMIT. It is fetched over
+#   https only (redirects too), and its size and then its SHA-256 are checked
+#   before anything reads it. Then Python's tarfile reads its headers (and
+#   extracts nothing): only directories and regular files, all under the one
+#   top directory Z3_SOURCE_TOP, with Z3_SOURCE_TOP/LICENSE.txt, and the
+#   comment of the pax header (the commit that `git archive` wrote) equal to
+#   Z3_SOURCE_COMMIT. tar then unpacks it with no owner and no permissions
+#   from the archive. Any mismatch fails the build: the pin is renewed with a
+#   ticket, never silently.
+# - Four exact replacements are made in the unpacked source (the list is in
+#   the RUN of the fetch, each old text must occur exactly once or the image
+#   fails). z3 4.8.16 was released with template code that no build
+#   instantiates and that has four errors: a class that has its base only
+#   under Z3DEBUG but uses the base's member unconditionally
+#   (math/lp/tail_matrix.h), two misspelt members (math/lp/static_matrix.h
+#   `get` for `get_elem`, math/lp/column_info.h `m_low_bound` for
+#   `m_lower_bound`), and a copying constructor that no build instantiates
+#   calling a member by its old name (math/lp/static_matrix_def.h
+#   `get_value_of_column_cell`, now `get_val`; fix 2, found by the -k0
+#   run). GCC and MSVC never look at them; a clang newer than
+#   that (llvm-mingw's 23) diagnoses a member that the current instantiation
+#   lacks already at the template's definition. Each replacement touches code
+#   that no build instantiates, so the binary is what the pinned source
+#   means. No flag that changes how every template is parsed (such as
+#   -fdelayed-template-parsing) is used. A changed list changes the image and
+#   so its cache key, as every change of this file does (23 section 8.3).
+# - The compilers are llvm-mingw's x86_64-w64-mingw32-clang and -clang++, and
+#   its windres for the RC language that CMake enables for a Windows target,
+#   named in a toolchain file written here: programs come from this system,
+#   libraries and headers only from llvm-mingw's sysroot. cmake, ninja and
+#   python3 (z3's build generates sources with it) are Ubuntu's packages.
+# - z3's own CMake build, Release, of the executable alone (the target
+#   `shell`, whose output is z3.exe): no shared libz3, no examples, no
+#   documentation, no git hash or description, no GMP. `-static` links
+#   libc++, libunwind and winpthreads in; UCRT stays a DLL (23 section 4).
+#   Warnings are not errors: z3's default (SERIOUS_ONLY) makes some warnings
+#   errors, which a clang newer than z3 4.8.16 may raise where that clang
+#   did not; the code is the same. CMAKE_POLICY_VERSION_MINIMUM is for a
+#   CMake 4 (z3 asks for 3.4); Ubuntu's 3.28 only warns about both. The
+#   executable is stripped with llvm-mingw's strip. libc++ of LLVM 23 (the
+#   one in llvm-mingw) keeps about 107 blocks of transitive includes only
+#   under _LIBCPP_KEEP_TRANSITIVE_INCLUDES_LLVM23, for C++17 too, where LLVM
+#   22 and earlier kept them, and z3 4.8.16 was written against those
+#   headers: the define is libc++'s own compatibility switch and changes
+#   nothing else. An approximate scan of z3's sources found no header that
+#   would be missing, so it is a precaution. The build goes on past a failed
+#   job (`-- -k0`, spelled with no space), so that one run shows every file
+#   that fails; warnings are not hidden (-w would also hide clang's warnings
+#   that are errors by default).
+# - /out/z3-build.txt says on its first line what happened: `built` (with
+#   /out/z3.exe and the archive's LICENSE.txt as /out/LICENSE.txt), `failed`
+#   (the configure, the build or the strip failed: no z3.exe and no
+#   LICENSE.txt, and the lines of the next bullet follow the first line), or
+#   `skipped` (Z3_WINDOWS=skip: the z3 source is neither fetched nor built;
+#   the stage `llvm-mingw` under this one still is). A failed build does not
+#   fail the image, so that the Windows archive can go out without z3 (23
+#   sections 3 and 7); check-cross-artifacts.py windows-z3 fails on it unless
+#   it is given --allow-missing.
+# - The failed file is `failed`, a line `errors:`, every distinct line of the
+#   build log that holds `error:`, starts with `FAILED:` or holds `CMake
+#   Error` (in the order of first occurrence, at most 300), and then the last
+#   200 lines of the log. The same lines, then the tail, are printed here.
+FROM llvm-mingw AS z3
+
+# build (the default) or skip; any other value fails the build.
+ARG Z3_WINDOWS=build
+RUN case "${Z3_WINDOWS}" in \
+        build) ;; \
+        skip) echo "Z3_WINDOWS=skip: z3 for Windows is neither fetched nor built"; exit 0 ;; \
+        *) echo "Z3_WINDOWS is build or skip, not '${Z3_WINDOWS}'" >&2; exit 1 ;; \
+    esac \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends cmake ninja-build python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG Z3_SOURCE_URL=
+ARG Z3_SOURCE_SIZE=
+ARG Z3_SOURCE_SHA256=
+ARG Z3_SOURCE_TOP=
+ARG Z3_SOURCE_COMMIT=
+RUN set -eu; \
+    mkdir -p /out /z3; \
+    if [ "${Z3_WINDOWS}" = skip ]; then exit 0; fi; \
+    test -n "${Z3_SOURCE_URL}" && test -n "${Z3_SOURCE_SIZE}" && test -n "${Z3_SOURCE_SHA256}" \
+        && test -n "${Z3_SOURCE_TOP}" && test -n "${Z3_SOURCE_COMMIT}" \
+        || { echo "pass the Z3_SOURCE_* build arguments of [z3-4.8.16-source] in dist/pins.toml (scripts/build-cross.sh windows-z3 does)" >&2; exit 1; }; \
+    case "${Z3_SOURCE_URL}" in https://*) ;; *) echo "Z3_SOURCE_URL is not an https URL: ${Z3_SOURCE_URL}" >&2; exit 1 ;; esac; \
+    case "${Z3_SOURCE_SIZE}" in *[!0-9]*) echo "Z3_SOURCE_SIZE is not a number: ${Z3_SOURCE_SIZE}" >&2; exit 1 ;; esac; \
+    case "${Z3_SOURCE_SHA256}" in *[!0-9a-f]*) echo "Z3_SOURCE_SHA256 is not lower-case hex" >&2; exit 1 ;; esac; \
+    test "${#Z3_SOURCE_SHA256}" = 64 || { echo "Z3_SOURCE_SHA256 is not 64 hex digits" >&2; exit 1; }; \
+    case "${Z3_SOURCE_COMMIT}" in *[!0-9a-f]*) echo "Z3_SOURCE_COMMIT is not lower-case hex" >&2; exit 1 ;; esac; \
+    test "${#Z3_SOURCE_COMMIT}" = 40 || { echo "Z3_SOURCE_COMMIT is not 40 hex digits" >&2; exit 1; }; \
+    case "${Z3_SOURCE_TOP}" in .* | -* | *[!A-Za-z0-9._-]*) echo "Z3_SOURCE_TOP is not a plain directory name: ${Z3_SOURCE_TOP}" >&2; exit 1 ;; esac; \
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o /z3/source.tar.gz "${Z3_SOURCE_URL}"; \
+    got="$(wc -c < /z3/source.tar.gz)"; \
+    test "$got" = "${Z3_SOURCE_SIZE}" \
+        || { echo "the z3 source is $got bytes, dist/pins.toml says ${Z3_SOURCE_SIZE}" >&2; exit 1; }; \
+    echo "${Z3_SOURCE_SHA256}  /z3/source.tar.gz" | sha256sum -c - \
+        || { echo "SHA-256 of the z3 source does not match dist/pins.toml" >&2; exit 1; }; \
+    python3 -I -B -c 'import sys, tarfile; \
+        path, top, commit = sys.argv[1:]; \
+        t = tarfile.open(path, "r:gz"); \
+        ms = t.getmembers(); \
+        odd = [m.name for m in ms if not (m.isdir() or m.isfile()) or m.name.startswith("/") or ".." in m.name.split("/")]; \
+        tops = sorted({m.name.split("/")[0] for m in ms}); \
+        lic = [m.name for m in ms if m.isfile() and m.name == top + "/LICENSE.txt"]; \
+        got = t.pax_headers.get("comment"); \
+        odd and sys.exit("the z3 source has members that are not plain directories or files: " + ", ".join(odd[:5])); \
+        tops == [top] or sys.exit("the z3 source has the top directories " + ", ".join(tops) + ", dist/pins.toml says " + top); \
+        lic or sys.exit("the z3 source has no " + top + "/LICENSE.txt"); \
+        got == commit or sys.exit("the z3 source is of the commit " + str(got) + ", dist/pins.toml says " + commit); \
+        print("z3 source: " + str(len(ms)) + " members in " + top + "/, commit " + commit)' \
+        /z3/source.tar.gz "${Z3_SOURCE_TOP}" "${Z3_SOURCE_COMMIT}"; \
+    tar -xzf /z3/source.tar.gz -C /z3 --no-same-owner --no-same-permissions; \
+    rm -f /z3/source.tar.gz; \
+    test -f "/z3/${Z3_SOURCE_TOP}/LICENSE.txt"; \
+    python3 -I -B -c 'import pathlib, sys; \
+        root = pathlib.Path(sys.argv[1]); \
+        pre = b"    virtual bool is_dense() const = 0;\n"; \
+        blk = b"    struct ref_row {\n" \
+            b"        const tail_matrix & m_A;\n" \
+            b"        unsigned m_row;\n" \
+            b"        ref_row(const tail_matrix& m, unsigned row): m_A(m), m_row(row) {}\n" \
+            b"        T operator[](unsigned j) const { return m_A.get_elem(m_row, j);}\n" \
+            b"    };\n" \
+            b"    ref_row operator[](unsigned i) const { return ref_row(*this, i);}"; \
+        patches = [ \
+            ("src/math/lp/tail_matrix.h", pre + blk, pre + b"#ifdef Z3DEBUG\n" + blk + b"\n#endif"), \
+            ("src/math/lp/static_matrix.h", b"v.m_matrix.get(v.m_row, v.m_col)", b"v.m_matrix.get_elem(v.m_row, v.m_col)"), \
+            ("src/math/lp/column_info.h", b"c.m_low_bound)", b"c.m_lower_bound)"), \
+            ("src/math/lp/static_matrix_def.h", b"A.get_value_of_column_cell(col)", b"A.get_val(col)")]; \
+        data = [(root / p).read_bytes() for p, o, n in patches]; \
+        bad = [p + ": the old text occurs " + str(d.count(o)) + " times, not once" for d, (p, o, n) in zip(data, patches) if d.count(o) != 1]; \
+        bad and sys.exit("z3 source patch: " + "; ".join(bad)); \
+        [(root / p).write_bytes(d.replace(o, n)) for d, (p, o, n) in zip(data, patches)]; \
+        print("z3 source: " + str(len(patches)) + " patches applied")' \
+        "/z3/${Z3_SOURCE_TOP}"
+
+# The configure, the build and the strip run in a subshell whose status the
+# `if` takes, as one chain of `&&` (`set -e` does not act inside a condition),
+# with their output in /z3/build.log: a failure writes `failed` and the log's
+# tail, and the build of the image goes on.
+RUN set -eu; \
+    if [ "${Z3_WINDOWS}" = skip ]; then \
+        printf 'skipped\n' > /out/z3-build.txt; \
+        cat /out/z3-build.txt; \
+        exit 0; \
+    fi; \
+    printf '%s\n' \
+        'set(CMAKE_SYSTEM_NAME Windows)' \
+        'set(CMAKE_SYSTEM_PROCESSOR x86_64)' \
+        'set(CMAKE_C_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang)' \
+        'set(CMAKE_CXX_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++)' \
+        'set(CMAKE_RC_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-windres)' \
+        'set(CMAKE_FIND_ROOT_PATH /opt/llvm-mingw/x86_64-w64-mingw32)' \
+        'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)' \
+        'set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)' \
+        'set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)' \
+        'set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)' \
+        > /z3/toolchain.cmake; \
+    cat /z3/toolchain.cmake; \
+    if ( cmake -S "/z3/${Z3_SOURCE_TOP}" -B /z3/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/z3/toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_EXE_LINKER_FLAGS=-static \
+            -DZ3_BUILD_LIBZ3_SHARED=OFF \
+            -DZ3_ENABLE_EXAMPLE_TARGETS=OFF \
+            -DZ3_BUILD_DOCUMENTATION=OFF \
+            -DZ3_INCLUDE_GIT_HASH=OFF \
+            -DZ3_INCLUDE_GIT_DESCRIBE=OFF \
+            -DZ3_USE_LIB_GMP=OFF \
+            -DWARNINGS_AS_ERRORS=OFF \
+            -DCMAKE_CXX_FLAGS=-D_LIBCPP_KEEP_TRANSITIVE_INCLUDES_LLVM23 \
+        && cmake --build /z3/build --target shell -- -k0 \
+        && /opt/llvm-mingw/bin/x86_64-w64-mingw32-strip -o /z3/z3.exe /z3/build/z3.exe ) \
+        > /z3/build.log 2>&1; then \
+        cp /z3/z3.exe /out/z3.exe; \
+        cp "/z3/${Z3_SOURCE_TOP}/LICENSE.txt" /out/LICENSE.txt; \
+        printf 'built\n' > /out/z3-build.txt; \
+    else \
+        grep -E 'error:|^FAILED:|CMake Error' /z3/build.log | awk '!seen[$0]++' | head -n 300 > /z3/errors.txt; \
+        { printf 'failed\nerrors:\n'; cat /z3/errors.txt; tail -n 200 /z3/build.log; } > /out/z3-build.txt; \
+        echo "z3 build errors:"; \
+        cat /z3/errors.txt; \
+    fi; \
+    echo "z3 build log, last 200 lines:"; \
+    tail -n 200 /z3/build.log; \
+    echo "z3-build.txt: $(head -n 1 /out/z3-build.txt)"; \
+    ls -l /out
+
+# ==========================================
+# 10. The files of z3 for Windows
+# ==========================================
+# /z3-build.txt, and /z3.exe and /LICENSE.txt when its first line is `built`
+# (build-cross.sh windows-z3 copies them out; check-cross-artifacts.py
+# windows-z3 checks them). `docker create` needs an ENTRYPOINT here too.
+FROM scratch AS z3-artifact
+COPY --from=z3 /out/ /
+ENTRYPOINT ["/none"]
