@@ -1273,6 +1273,19 @@ fn the_checker_fails_a_broken_chain_of_scan_and_test() {
         "l-job-chain",
     );
     assert_fails(
+        "an if: false on products",
+        &mutate(
+            "  products:\n    needs: [plan]\n",
+            "  products:\n    needs: [plan]\n    if: false\n",
+        ),
+        "l-job-chain",
+    );
+    assert_fails(
+        "an if: false on plan",
+        &mutate(PLAN_HEAD, &format!("{PLAN_HEAD}    if: false\n")),
+        "l-job-chain",
+    );
+    assert_fails(
         "no scan job",
         &mutate(
             "  scan:\n    needs: [archives]\n",
@@ -1361,6 +1374,17 @@ fn the_checker_rejects_yaml_it_does_not_read() {
     for (name, text) in cases {
         assert_fails(name, text, "parse");
     }
+    // A tab carries its line number, like the other refused characters.
+    let tab = mutate("    timeout-minutes: 30", "\ttimeout-minutes: 30");
+    let tab_line = tab
+        .find('\t')
+        .map(|at| tab[..at].matches('\n').count() + 1)
+        .unwrap();
+    assert_only_line(
+        "a tab line",
+        &tab,
+        &format!("FAIL parse: line {tab_line}: a tab character (only spaces are allowed)"),
+    );
     let o = check_text("");
     assert_eq!(o.code, 1, "{}", o.stdout);
     assert!(o.stdout.contains("FAIL parse"), "{}", o.stdout);
@@ -1772,7 +1796,7 @@ fn the_checker_fails_a_character_yaml_reads_as_a_break_a_space_or_nothing() {
     assert_only_line(
         "a CRLF file",
         &read(RELEASE).replace('\n', "\r\n"),
-        "FAIL parse: a carriage return",
+        "FAIL parse: line 1: a carriage return",
     );
     // Bytes that are not UTF-8.
     let mut bytes = b"# \xff\n".to_vec();

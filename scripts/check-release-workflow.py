@@ -64,14 +64,19 @@ if there is any (2 for a usage error):
                       GitHub anything else is a string, and a non-empty
                       string is true
   l-job-chain         `scan` `needs` `archives`, `test` `needs` `scan`, and
-                      neither has an `if` (R8 relies on the chain)
+                      no job other than `publish-release` has an `if` (R8
+                      relies on the chain; an `if: false` on `plan`,
+                      `products` or `archives` would skip every later job and
+                      leave a green run with nothing built: fail-safe but
+                      silent)
   m-key-case          every key of a structural mapping is lower case: the
                       top level, everything under `on`, the job ids and each
                       job's mapping, `permissions`, `defaults` (and
                       `defaults.run`), `concurrency`, `environment`,
                       `strategy`, and each step's mapping. The keys of `env`,
                       `with` and `outputs` are names the workflow chooses and
-                      are exempt. The rule does not depend on how GitHub
+                      are still exempt from the lower-case rule (r and t
+                      restrict them to closed lists). The rule does not depend on how GitHub
                       treats the case of keys: a key that is not lower case
                       is refused, so that no other rule can be missed by it
   n-container-services no job has a `container` or `services` key (any case,
@@ -96,7 +101,7 @@ if there is any (2 for a usage error):
                       `if: false` skips the step (the check of the sums of
                       `publish-release`, a stub of `scan`) and the job still
                       passes. A later unit that needs a step `if` changes this
-                      rule. (l-job-chain keeps the `if` off `scan` and `test`)
+                      rule. (l-job-chain keeps the job `if` off every job but `publish-release`)
   r-env-names         every name in an `env` mapping (the workflow's, a job's,
                       a step's) is in ENV_NAMES, compared exactly (today
                       `GH_TOKEN`, `GH_REPO`, `TAG`, `VERSION`, `LATEST`; a
@@ -107,7 +112,11 @@ if there is any (2 for a usage error):
                       `env` that is not a mapping is refused
   s-env-files         no `run` text mentions `GITHUB_ENV` or `GITHUB_PATH`, in
                       any case: a step that writes there changes the
-                      environment or the `PATH` of the later steps
+                      environment or the `PATH` of the later steps. A textual
+                      guard: it matches the text of `run` and guards against
+                      accidents, not against a `run` that builds the name
+                      indirectly (a `run` can do anything, and its text is
+                      reviewed)
   t-with-keys         a step's `with` keys are in the list of that action
                       (WITH_KEYS: checkout `fetch-depth` and
                       `persist-credentials`; download-artifact `name` and
@@ -237,12 +246,12 @@ def scalar(text, where, key):
 
 class Parser:
     def __init__(self, text):
-        if "\t" in text:
-            raise YamlError("a tab character (only spaces are allowed)")
-        if "\r" in text:
-            raise YamlError("a carriage return")
         for n, line in enumerate(text.split("\n"), 1):
             for c in line:
+                if c == "\t":
+                    raise YamlError(f"line {n}: a tab character (only spaces are allowed)")
+                if c == "\r":
+                    raise YamlError(f"line {n}: a carriage return")
                 if c != " " and unicodedata.category(c)[0] in "ZC":
                     raise YamlError(
                         f"line {n}: the character U+{ord(c):04X} ({unicodedata.name(c, 'unnamed')}) "
@@ -715,7 +724,9 @@ def check(doc, ci_path):
             continue
         if dep not in as_list(job.get("needs")):
             fail("l-job-chain", f"job {name}: needs {as_list(job.get('needs'))} lacks {dep}")
-        if "if" in job:
+
+    for name, job in jobs.items():
+        if name != "publish-release" and isinstance(job, dict) and "if" in job:
             fail("l-job-chain", f"job {name} has an `if`: {job['if']!r}")
 
     # m
