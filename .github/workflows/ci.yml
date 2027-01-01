@@ -118,6 +118,17 @@
 #                            needs and fails above 2.34 and 3.4.30 (23 section
 #                            6.1), and uploaded in cross-linux (bin/cirka and
 #                            lib/cirka/rt/), the files of the linux products
+#                            `windows-z3` (not in `all`, 120 minutes) builds z3
+#                            for Windows from the pinned source with llvm-mingw
+#                            (FEAT-0347, R6a; the stages z3 and z3-artifact of
+#                            docker/Dockerfile.windows-mingw, build-cross.sh
+#                            windows-z3, with no --runtime, --tests or --sdk):
+#                            checked with check-cross-artifacts.py windows-z3
+#                            without --allow-missing, so a build that failed or
+#                            was skipped fails the check (its FAIL line holds the
+#                            end of the build log), and uploaded in
+#                            cross-windows-z3 (z3-build.txt, and z3.exe and
+#                            LICENSE.txt when built); the dist job does not read it
 #   ci-dist: archives        also build the three archives of a Release in the job
 #                            `dist` (FEAT-0347, R5c; 23-distribution.md section
 #                            10.2), from the products of this run's cross jobs:
@@ -883,6 +894,13 @@ jobs:
             # The mingw form (FEAT-0351): the programs of the list, linked by the real driver.
             python3 -I scripts/check-cross-artifacts.py windows-mingw "$RUNNER_TEMP/cross/$TARGET_OS" \
               --list tests/cirkalang/windows-smoke.txt 2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+            exit
+          fi
+          if [ "$TARGET_OS" = windows-z3 ]; then
+            # z3 for Windows (FEAT-0347, R6a): without --allow-missing, so that a build
+            # that failed fails here, with the end of its log.
+            python3 -I scripts/check-cross-artifacts.py windows-z3 "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
+              | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
             exit
           fi
           flags=()

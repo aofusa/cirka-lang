@@ -45,7 +45,16 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              docker/Dockerfile.linux, build-cross.sh linux),
                              measures the glibc it needs
                              (check-cross-artifacts.py linux) and uploads
-                             `cross-linux`; 60 minutes; not in `all`
+                             `cross-linux`; 60 minutes; not in `all`.
+                             `windows-z3` builds z3 for Windows from the
+                             pinned source with llvm-mingw (FEAT-0347, R6a:
+                             the stages z3 and z3-artifact of
+                             docker/Dockerfile.windows-mingw, build-cross.sh
+                             windows-z3), checks it with
+                             check-cross-artifacts.py windows-z3 without
+                             --allow-missing (a build that failed fails the
+                             job, with the end of its log) and uploads
+                             `cross-windows-z3`; 120 minutes; not in `all`
     ci-dist: archives        also build the three archives of a Release from
                              the products of this run in the job `dist`
                              (FEAT-0347, R5c; scripts/dist-products.sh,
@@ -119,7 +128,7 @@ comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
 default, the Open SDK; `os` is `windows-mingw-trial` for the trial and `windows-mingw` for
 the mingw form, whose `tests` is "1" but which build-cross.sh builds with no `--tests`
 (its `runtime` is "1": `--runtime` copies out the msvc-triple runtime, rt/);
-`linux` is the Linux image of FEAT-0347) and
+`linux` is the Linux image of FEAT-0347 and `windows-z3` z3 for Windows, R6a) and
 `cross_parallel`, `dist` ("archives" or empty) and `dist_run` (the digits of
 `ci-dist: archives from <run-id>`, or empty) to $GITHUB_OUTPUT. Standard
 library only.
@@ -337,6 +346,14 @@ CROSS_MINGW = {"windows-mingw": 120}
 # runtime on ubuntu:22.04, with no achc and no LLVM: about half an hour, and
 # the limit is 60 minutes. The first run measures it. `all` leaves it out.
 CROSS_LINUX = {"linux": 60}
+# z3 for Windows (FEAT-0347, R6a; the stages z3 and z3-artifact of
+# docker/Dockerfile.windows-mingw, build-cross.sh windows-z3): name -> timeout.
+# It builds the image's tool and llvm-mingw stages and then z3 with CMake and
+# ninja (about a thousand C++ files, Release) on the runner's cores: 120
+# minutes, a guess that the first run measures. No tests, no runtime: the
+# workflow checks it with check-cross-artifacts.py windows-z3 and uploads
+# `cross-windows-z3`. `all` leaves it out, and the dist job does not read it.
+CROSS_Z3 = {"windows-z3": 120}
 # The three products of the `dist` job (FEAT-0347, R5c): what `ci-dist:
 # archives` without a run needs `ci-cross` to hold. The artifacts they upload
 # are cross-linux, cross-windows-mingw and cross-macos (the name of
@@ -400,8 +417,8 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL and n not in CROSS_MINGW and n not in CROSS_LINUX:
-            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL) + list(CROSS_MINGW) + list(CROSS_LINUX))
+        if n not in CROSS and n not in CROSS_MORE and n not in CROSS_TRIAL and n not in CROSS_MINGW and n not in CROSS_LINUX and n not in CROSS_Z3:
+            known = ", ".join(list(CROSS) + list(CROSS_MORE) + list(CROSS_TRIAL) + list(CROSS_MINGW) + list(CROSS_LINUX) + list(CROSS_Z3))
             fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
@@ -423,6 +440,8 @@ def cross_entry(name):
         return {"os": name, "timeout": CROSS_MINGW[name], "tests": "1", "runtime": "1"}
     if name in CROSS_LINUX:
         return {"os": name, "timeout": CROSS_LINUX[name], "tests": "0", "runtime": "0"}
+    if name in CROSS_Z3:
+        return {"os": name, "timeout": CROSS_Z3[name], "tests": "0", "runtime": "0"}
     return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 

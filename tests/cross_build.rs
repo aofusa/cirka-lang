@@ -439,13 +439,32 @@ struct Run {
 
 /// Runs `scripts/build-cross.sh <args>` with a `docker` that logs its
 /// arguments, answers `create` with an id and makes the files `cp` copies.
-/// `fail_build` makes `docker build` fail.
+/// `fail_build` makes `docker build` fail. The `z3-build.txt` it copies holds
+/// `$FAKE_Z3_STATUS` (default `built`).
 fn build_cross(name: &str, args: &[&str], fail_build: bool) -> Run {
     build_cross_env(name, args, fail_build, &[])
 }
 
 /// `build_cross` with more variables in the script's environment.
 fn build_cross_env(name: &str, args: &[&str], fail_build: bool, env: &[(&str, &str)]) -> Run {
+    build_cross_script(
+        &root().join("scripts/build-cross.sh"),
+        name,
+        args,
+        fail_build,
+        env,
+    )
+}
+
+/// `build_cross_env` with the script at `script` (a copy in a tree of a
+/// test's own, which reads that tree's `dist/pins.toml`).
+fn build_cross_script(
+    script: &Path,
+    name: &str,
+    args: &[&str],
+    fail_build: bool,
+    env: &[(&str, &str)],
+) -> Run {
     let dir = fresh(name);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -458,7 +477,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial | *:/maps | *:/lib/cirka/rt) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win | *:/sdl3 | *:/moltenvk | *:/mingw-trial | *:/maps | *:/lib/cirka/rt) mkdir -p "$3" ;; *:/z3-build.txt) printf '%s\n' "${FAKE_Z3_STATUS-built}" > "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -475,7 +494,7 @@ esac
         std::env::var("PATH").unwrap_or_default()
     );
     let mut cmd = Command::new("bash");
-    cmd.arg(root().join("scripts/build-cross.sh"))
+    cmd.arg(script)
         .args(args)
         .env("PATH", path)
         .env("FAKE_DOCKER_LOG", &log);
@@ -10060,14 +10079,18 @@ fn the_mingw_image_links_from_a_bare_ubuntu_with_the_pinned_llvm_mingw() {
             "compilers",
             "maps",
             "link",
-            "artifact"
+            "artifact",
+            "z3",
+            "z3-artifact"
         ],
         "{file}"
     );
     for (i, (image, name)) in st.iter().enumerate() {
         let earlier = names[..i].contains(&image.as_str());
         assert!(
-            image == "ubuntu:24.04" || earlier || (image == "scratch" && name == "artifact"),
+            image == "ubuntu:24.04"
+                || earlier
+                || (image == "scratch" && (name == "artifact" || name == "z3-artifact")),
             "{file}: stage {name} starts from {image}"
         );
     }
@@ -15527,5 +15550,712 @@ fn dist_products_runs_no_docker_command() {
             "dist-products.sh line {}: {line}",
             n + 1
         );
+    }
+}
+
+// ---- z3 for Windows (FEAT-0347, R6a) ----
+
+/// The text of the stage `z3` of the mingw image (comments out): from its
+/// `FROM` line to the one of `z3-artifact`.
+fn z3_stage() -> String {
+    let code = dockerfile_code(&read("docker/Dockerfile.windows-mingw"));
+    let from = code.find("FROM llvm-mingw AS z3\n").expect("the stage z3");
+    let to = code
+        .find("FROM scratch AS z3-artifact\n")
+        .expect("the stage z3-artifact");
+    assert!(from < to, "z3 comes before z3-artifact");
+    code[from..to].to_string()
+}
+
+/// The value of `key` in the table `[z3-4.8.16-source]` of `dist/pins.toml`,
+/// as the text after `key = ` with the quotes taken off.
+fn z3_source_pin(key: &str) -> String {
+    let pins = read("dist/pins.toml");
+    let section = pins
+        .split("\n[")
+        .find(|t| t.starts_with("z3-4.8.16-source]"))
+        .expect("dist/pins.toml has [z3-4.8.16-source]");
+    section
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+        .unwrap_or_else(|| panic!("`{key}` is missing in [z3-4.8.16-source]"))
+        .trim()
+        .trim_matches('"')
+        .to_string()
+}
+
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The source pin (R6a): GitHub's archive of the tag, with the names that
+/// GitHub gives it (`z3-<tag>.tar.gz`, one top directory `z3-<tag>`), the
+/// size, the SHA-256 and the commit of the tag; a source pin has no
+/// `<os>-<cpu>` table. The values are written in dist/pins.toml only.
+#[test]
+fn the_z3_source_pin_is_the_tag_archive_with_its_size_digest_and_commit() {
+    let version = z3_source_pin("version");
+    let release = z3_source_pin("release");
+    assert_eq!(release, format!("z3-{version}"));
+    let url = z3_source_pin("url");
+    assert_eq!(
+        url,
+        format!("https://github.com/Z3Prover/z3/archive/refs/tags/{release}.tar.gz")
+    );
+    assert_eq!(z3_source_pin("file"), format!("z3-{release}.tar.gz"));
+    assert_eq!(z3_source_pin("top"), format!("z3-{release}"));
+    let size = z3_source_pin("size");
+    assert!(
+        !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit()),
+        "{size}"
+    );
+    let sha = z3_source_pin("sha256");
+    assert!(is_lower_hex(&sha, 64), "{sha}");
+    let commit = z3_source_pin("commit");
+    assert!(is_lower_hex(&commit, 40), "{commit}");
+    let pins = read("dist/pins.toml");
+    assert!(
+        !pins.contains("\n[z3-4.8.16-source."),
+        "a source pin has no <os>-<cpu> table"
+    );
+    // The format comment says what a source pin is and how it reads in TOML.
+    assert!(pins.contains("#   [<group>-source]"));
+    assert!(pins.contains("`z3-4` -> `8` -> `16-source`"));
+    // The image gets the values from build-cross.sh; they are not repeated.
+    let docker = read("docker/Dockerfile.windows-mingw");
+    for value in [&url, &sha, &commit] {
+        assert!(
+            !docker.contains(value.as_str()),
+            "the image repeats {value}"
+        );
+    }
+}
+
+/// The stage `z3` (R6a) starts from llvm-mingw and comes after `artifact`,
+/// and no stage up to `artifact` names z3, so `--target artifact`
+/// (windows-mingw) builds and outputs what it did. The archive is fetched
+/// over https only, and its size and SHA-256 are checked before anything
+/// reads or unpacks it; the compilers are llvm-mingw's alone, with z3's
+/// CMake options and `-static`; no Microsoft path; z3-build.txt has the three
+/// statuses, and a failed configure or build does not stop the image.
+#[test]
+fn the_z3_stage_builds_z3_from_the_pinned_source_with_llvm_mingw_alone() {
+    let file = "docker/Dockerfile.windows-mingw";
+    let text = read(file);
+    let st = stages(&text);
+    let n = st.len();
+    assert!(n >= 3, "{st:?}");
+    assert_eq!(st[n - 3], ("scratch".to_string(), "artifact".to_string()));
+    assert_eq!(st[n - 2], ("llvm-mingw".to_string(), "z3".to_string()));
+    assert_eq!(
+        st[n - 1],
+        ("scratch".to_string(), "z3-artifact".to_string())
+    );
+    for (name, code) in stage_codes(file) {
+        if name != "z3" && name != "z3-artifact" {
+            assert!(
+                !code.to_lowercase().contains("z3"),
+                "{file}: the stage {name} names z3"
+            );
+        }
+    }
+    let stage = z3_stage();
+    for want in [
+        "ARG Z3_WINDOWS=build",
+        "ARG Z3_SOURCE_URL=",
+        "ARG Z3_SOURCE_SIZE=",
+        "ARG Z3_SOURCE_SHA256=",
+        "ARG Z3_SOURCE_TOP=",
+        "ARG Z3_SOURCE_COMMIT=",
+        r#"*) echo "Z3_WINDOWS is build or skip, not '${Z3_WINDOWS}'" >&2; exit 1 ;;"#,
+        // Ubuntu's cmake, ninja and python3, installed as the other stages do.
+        "&& apt-get install -y --no-install-recommends cmake ninja-build python3 \\",
+        // The members: plain directories and files under the one top
+        // directory, with LICENSE.txt, of the pinned commit.
+        "m.isdir() or m.isfile()",
+        "tops == [top] or sys.exit(",
+        r#"lic = [m.name for m in ms if m.isfile() and m.name == top + "/LICENSE.txt"]"#,
+        r#"got = t.pax_headers.get("comment")"#,
+        "got == commit or sys.exit(",
+        // The toolchain file: llvm-mingw's compilers, the sysroot's
+        // libraries and headers, the system's programs.
+        "'set(CMAKE_SYSTEM_NAME Windows)'",
+        "'set(CMAKE_SYSTEM_PROCESSOR x86_64)'",
+        "'set(CMAKE_C_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang)'",
+        "'set(CMAKE_CXX_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++)'",
+        "'set(CMAKE_RC_COMPILER /opt/llvm-mingw/bin/x86_64-w64-mingw32-windres)'",
+        "'set(CMAKE_FIND_ROOT_PATH /opt/llvm-mingw/x86_64-w64-mingw32)'",
+        "'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)'",
+        "'set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)'",
+        "'set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)'",
+        // z3's own build, of the executable alone.
+        r#"if ( cmake -S "/z3/${Z3_SOURCE_TOP}" -B /z3/build -G Ninja \"#,
+        "-DCMAKE_TOOLCHAIN_FILE=/z3/toolchain.cmake",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+        "-DCMAKE_EXE_LINKER_FLAGS=-static",
+        "-DZ3_BUILD_LIBZ3_SHARED=OFF",
+        "-DZ3_ENABLE_EXAMPLE_TARGETS=OFF",
+        "-DZ3_BUILD_DOCUMENTATION=OFF",
+        "-DZ3_INCLUDE_GIT_HASH=OFF",
+        "-DZ3_INCLUDE_GIT_DESCRIBE=OFF",
+        "-DZ3_USE_LIB_GMP=OFF",
+        "-DWARNINGS_AS_ERRORS=OFF",
+        "&& cmake --build /z3/build --target shell \\",
+        "&& /opt/llvm-mingw/bin/x86_64-w64-mingw32-strip -o /z3/z3.exe /z3/build/z3.exe ) \\",
+        "> /z3/build.log 2>&1; then \\",
+        // The three statuses; the files only for `built`.
+        "printf 'skipped\\n' > /out/z3-build.txt; \\",
+        "cp /z3/z3.exe /out/z3.exe; \\",
+        r#"cp "/z3/${Z3_SOURCE_TOP}/LICENSE.txt" /out/LICENSE.txt; \"#,
+        "printf 'built\\n' > /out/z3-build.txt; \\",
+        "{ printf 'failed\\n'; tail -n 200 /z3/build.log; } > /out/z3-build.txt; \\",
+    ] {
+        assert!(stage.contains(want), "the z3 stage lacks {want:?}");
+    }
+    assert_eq!(stage.matches("> /out/z3-build.txt").count(), 3, "{stage}");
+    assert_eq!(stage.matches("apt-get install").count(), 1, "{stage}");
+    // The order of the fetch: https only, then the size, then the SHA-256,
+    // then the members, then tar; `skip` leaves before any of it.
+    let at = |s: &str| {
+        stage
+            .find(s)
+            .unwrap_or_else(|| panic!("the z3 stage lacks {s:?}"))
+    };
+    let order = [
+        at(r#"if [ "${Z3_WINDOWS}" = skip ]; then exit 0; fi;"#),
+        at(r#"case "${Z3_SOURCE_URL}" in https://*) ;;"#),
+        at(
+            r#"curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o /z3/source.tar.gz "${Z3_SOURCE_URL}";"#,
+        ),
+        at(r#"test "$got" = "${Z3_SOURCE_SIZE}""#),
+        at(r#"echo "${Z3_SOURCE_SHA256}  /z3/source.tar.gz" | sha256sum -c -"#),
+        at(r#"t = tarfile.open(path, "r:gz")"#),
+        at("tar -xzf /z3/source.tar.gz -C /z3 --no-same-owner --no-same-permissions;"),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    assert_eq!(stage.matches("curl ").count(), 1, "{stage}");
+    assert_eq!(stage.matches("tar -x").count(), 1, "{stage}");
+    for refused in ["wget", "git clone", "http://", "ADD ", "--insecure", " -k "] {
+        assert!(!stage.contains(refused), "the z3 stage has {refused:?}");
+    }
+    // Only llvm-mingw's compilers: every clang is its own, and no other is named.
+    assert_eq!(
+        stage.matches("clang").count(),
+        stage
+            .matches("/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang")
+            .count(),
+        "{stage}"
+    );
+    for refused in [
+        "gcc",
+        "mingw32-g++",
+        "-DCMAKE_C_COMPILER",
+        "-DCMAKE_CXX_COMPILER",
+        "CC=",
+        "CXX=",
+    ] {
+        assert!(!stage.contains(refused), "the z3 stage has {refused:?}");
+    }
+    // No Microsoft toolchain, path or file.
+    let lower = stage.to_lowercase();
+    for refused in [
+        "xwin",
+        "msvc",
+        "windows sdk",
+        "windows kits",
+        "/sdk",
+        "vcruntime",
+        "msvcp",
+        "visual studio",
+        "vcvars",
+        "cl.exe",
+        "link.exe",
+        "lld-link",
+    ] {
+        assert!(!lower.contains(refused), "the z3 stage names {refused:?}");
+    }
+    // The artifact holds the outputs alone.
+    let code = dockerfile_code(&text);
+    let artifact = &code[code.find("FROM scratch AS z3-artifact\n").unwrap()..];
+    assert!(artifact.contains("COPY --from=z3 /out/ /"), "{artifact}");
+    assert_eq!(artifact.matches("COPY").count(), 1, "{artifact}");
+    assert!(artifact.contains("ENTRYPOINT ["), "{artifact}");
+}
+
+/// `build-cross.sh windows-z3` (R6a) builds the stage `z3-artifact` of the
+/// mingw image with the values of `[z3-4.8.16-source]`, the LLVM major and
+/// the Rust channel (no commit, no runtime flag), and copies z3-build.txt,
+/// then z3.exe and LICENSE.txt when it says `built`. `--z3-windows skip`
+/// reaches the build; `failed` and `skipped` copy z3-build.txt alone and
+/// remove the files of an older run; another first line is an error.
+#[test]
+fn build_cross_builds_z3_for_windows_with_the_pin() {
+    let tmp = fresh("z3-run");
+    let out = tmp.join("out");
+    let o = out.to_str().unwrap();
+    let run = build_cross("script-z3", &["windows-z3", "--out", o], false);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
+    assert_eq!(
+        words,
+        ["build", "create", "cp", "cp", "cp", "rm", "rmi"],
+        "{:?}",
+        run.calls
+    );
+    let build = &run.calls[0];
+    for want in [
+        "-f docker/Dockerfile.windows-mingw ".to_string(),
+        "--target z3-artifact ".to_string(),
+        "--build-arg RUST_CHANNEL=".to_string(),
+        "--build-arg LLVM_VERSION=".to_string(),
+        "--build-arg Z3_WINDOWS=build ".to_string(),
+        format!("--build-arg Z3_SOURCE_URL={} ", z3_source_pin("url")),
+        format!("--build-arg Z3_SOURCE_SIZE={} ", z3_source_pin("size")),
+        format!("--build-arg Z3_SOURCE_SHA256={} ", z3_source_pin("sha256")),
+        format!("--build-arg Z3_SOURCE_TOP={} ", z3_source_pin("top")),
+        format!("--build-arg Z3_SOURCE_COMMIT={} ", z3_source_pin("commit")),
+    ] {
+        assert!(build.contains(&want), "{want}: {build}");
+    }
+    for refused in ["CIRKA_COMMIT", "BUILD_RUNTIME", "--target artifact "] {
+        assert!(!build.contains(refused), "{refused}: {build}");
+    }
+    let tag = build
+        .split_whitespace()
+        .skip_while(|w| *w != "-t")
+        .nth(1)
+        .unwrap();
+    assert!(tag.starts_with("cirka-cross-windows-z3:"), "{tag}");
+    for (i, f) in ["z3-build.txt", "z3.exe", "LICENSE.txt"].iter().enumerate() {
+        assert!(
+            run.calls[2 + i].starts_with(&format!("cp fakecid:/{f} ")),
+            "{:?}",
+            run.calls
+        );
+        assert!(out.join(f).is_file(), "{f}");
+    }
+    assert!(out.join("commit.txt").is_file());
+    for args in [
+        &["windows-z3", "--z3-windows", "skip"][..],
+        &["--z3-windows=skip", "windows-z3"],
+    ] {
+        let mut a = args.to_vec();
+        a.extend(["--out", o]);
+        let run = build_cross_env(
+            "script-z3-skip",
+            &a,
+            false,
+            &[("FAKE_Z3_STATUS", "skipped")],
+        );
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        assert!(
+            run.calls[0].contains("--build-arg Z3_WINDOWS=skip "),
+            "{}",
+            run.calls[0]
+        );
+        let words: Vec<&str> = run.calls.iter().map(|c| first_word(c)).collect();
+        assert_eq!(
+            words,
+            ["build", "create", "cp", "rm", "rmi"],
+            "{:?}",
+            run.calls
+        );
+        assert!(
+            run.stderr
+                .contains("note: z3 for Windows was not built (skipped)"),
+            "{}",
+            run.stderr
+        );
+        assert!(out.join("z3-build.txt").is_file());
+        assert!(!out.join("z3.exe").exists() && !out.join("LICENSE.txt").exists());
+    }
+    let run = build_cross_env(
+        "script-z3-failed",
+        &["windows-z3", "--out", o],
+        false,
+        &[("FAKE_Z3_STATUS", "failed")],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("note: z3 for Windows was not built (failed)"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("z3-build.txt")).unwrap(),
+        "failed\n"
+    );
+    let run = build_cross_env(
+        "script-z3-odd",
+        &["windows-z3", "--out", o],
+        false,
+        &[("FAKE_Z3_STATUS", "done")],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("the first line of z3-build.txt is 'done', not built, failed or skipped"),
+        "{}",
+        run.stderr
+    );
+}
+
+/// `--z3-windows` takes build or skip, and only beside windows-z3, which
+/// takes none of --runtime, --tests and --sdk: each is a usage error (2)
+/// before docker is called.
+#[test]
+fn build_cross_refuses_bad_z3_windows_arguments() {
+    for (args, why) in [
+        (
+            &["windows-z3", "--z3-windows", "maybe"][..],
+            "--z3-windows is build or skip, not 'maybe'",
+        ),
+        (
+            &["windows-z3", "--z3-windows="],
+            "--z3-windows is build or skip, not ''",
+        ),
+        (
+            &["windows-z3", "--z3-windows=BUILD"],
+            "--z3-windows is build or skip, not 'BUILD'",
+        ),
+        (&["windows-z3", "--z3-windows"], "usage"),
+        (
+            &["windows-mingw", "--z3-windows", "skip"],
+            "--z3-windows is for windows-z3 only",
+        ),
+        (
+            &["linux", "--z3-windows=build"],
+            "--z3-windows is for windows-z3 only",
+        ),
+        (
+            &["windows-z3", "--runtime"],
+            "windows-z3 takes neither --runtime nor --tests",
+        ),
+        (
+            &["windows-z3", "--tests"],
+            "windows-z3 takes neither --runtime nor --tests",
+        ),
+        (&["windows-z3", "--sdk", "open"], "--sdk is for macos only"),
+    ] {
+        let run = build_cross("script-z3-bad", args, false);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{args:?}: {:?}", run.calls);
+        assert!(run.stderr.contains(why), "{args:?}: {}", run.stderr);
+    }
+}
+
+/// A tree of a test's own for build-cross.sh: the script, and
+/// rust-toolchain.toml and the dev Dockerfile (the channel and the LLVM major
+/// it reads) copied, with `pins` as its dist/pins.toml.
+fn build_cross_tree(name: &str, pins: &str) -> Tmp {
+    let dir = fresh(name);
+    for rel in [
+        "scripts/build-cross.sh",
+        "rust-toolchain.toml",
+        "Dockerfile",
+    ] {
+        let to = dir.join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(rel), &to).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    }
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/pins.toml"), pins).unwrap();
+    dir
+}
+
+/// build-cross.sh windows-z3 stops before docker, with a message that names
+/// the table, when `[z3-4.8.16-source]` is missing or one of its values is
+/// malformed; the same tree with the real pin builds.
+#[test]
+fn build_cross_fails_on_a_missing_or_malformed_z3_pin() {
+    let pins = read("dist/pins.toml");
+    let at = pins
+        .find("\n[z3-4.8.16-source]\n")
+        .expect("the table [z3-4.8.16-source]")
+        + 1;
+    let end = at + pins[at..].find("\n\n").expect("the end of the table");
+    let table = &pins[at..end];
+    let with = |from: &str, to: &str| -> String {
+        assert!(table.contains(from), "{from}");
+        format!(
+            "{}{}{}",
+            &pins[..at],
+            table.replacen(from, to, 1),
+            &pins[end..]
+        )
+    };
+    let url = z3_source_pin("url");
+    let size = z3_source_pin("size");
+    let sha = z3_source_pin("sha256");
+    let commit = z3_source_pin("commit");
+    let top = z3_source_pin("top");
+    let cases = [
+        (
+            format!("{}{}", &pins[..at - 1], &pins[end..]),
+            "no https url in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+        (
+            with(
+                &format!("url = \"{url}\""),
+                &format!("url = \"{}\"", url.replacen("https://", "http://", 1)),
+            ),
+            "no https url in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+        (
+            with(&format!("size = {size}"), "size = \"many\""),
+            "no size in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+        (
+            with(
+                &format!("sha256 = \"{sha}\""),
+                &format!("sha256 = \"{}\"", &sha[1..]),
+            ),
+            "the sha256 in [z3-4.8.16-source] of dist/pins.toml is not 64 hex digits",
+        ),
+        (
+            with(
+                &format!("sha256 = \"{sha}\""),
+                &format!("sha256 = \"{}\"", sha.to_uppercase()),
+            ),
+            "no sha256 in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+        (
+            with(
+                &format!("commit = \"{commit}\""),
+                &format!("commit = \"{}\"", &commit[..39]),
+            ),
+            "the commit in [z3-4.8.16-source] of dist/pins.toml is not 40 hex digits",
+        ),
+        (
+            with(&format!("commit = \"{commit}\""), "commit = \"z3-4.8.16\""),
+            "no commit in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+        (
+            with(&format!("top = \"{top}\""), "top = \"../z3\""),
+            "no top (a plain directory name) in [z3-4.8.16-source] of dist/pins.toml",
+        ),
+    ];
+    for (text, why) in cases {
+        let tree = build_cross_tree("z3-pin", &text);
+        let out = tree.join("out");
+        let run = build_cross_script(
+            &tree.join("scripts/build-cross.sh"),
+            "script-z3-pin",
+            &["windows-z3", "--out", out.to_str().unwrap()],
+            false,
+            &[],
+        );
+        assert_eq!(run.code, 1, "{why}: {}", run.stderr);
+        assert!(run.calls.is_empty(), "{why}: {:?}", run.calls);
+        assert!(run.stderr.contains(why), "{why}: {}", run.stderr);
+    }
+    let tree = build_cross_tree("z3-pin-ok", &pins);
+    let out = tree.join("out");
+    let run = build_cross_script(
+        &tree.join("scripts/build-cross.sh"),
+        "script-z3-pin-ok",
+        &["windows-z3", "--out", out.to_str().unwrap()],
+        false,
+        &[],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.calls[0].contains(&format!("--build-arg Z3_SOURCE_SHA256={sha} ")),
+        "{}",
+        run.calls[0]
+    );
+}
+
+/// `ci-cross: windows-z3` (R6a) is a build of its own: no tests, no runtime,
+/// 120 minutes, not in `all`. The workflow checks it with the windows-z3
+/// checker and no --allow-missing (a build that failed fails the job) and
+/// uploads `cross-windows-z3`; the dist job does not read it.
+#[test]
+fn ci_cross_windows_z3_is_a_build_of_its_own_checked_without_allow_missing() {
+    let p = plan("ci-cross: windows-z3\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows-z3");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows-z3"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "sdk"), [""]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    let p = plan(
+        "ci-cross: windows-mingw, windows-z3\nci-shards: none",
+        "ci/run",
+    )
+    .unwrap();
+    assert_eq!(
+        matrix_names(&p["cross_matrix"], "os"),
+        ["windows-mingw", "windows-z3"]
+    );
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows,macos");
+    let planner = read("scripts/ci-plan.py");
+    assert!(planner.contains("CROSS_Z3 = {\"windows-z3\": 120}"));
+    assert!(planner.contains("`windows-z3` builds z3 for Windows"));
+    assert!(planner.contains("DIST_PRODUCTS = (\"linux\", \"windows-mingw\", \"macos-runtime\")"));
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("if [ \"$TARGET_OS\" = windows-z3 ]; then"));
+    assert!(ci.contains(
+        "python3 -I scripts/check-cross-artifacts.py windows-z3 \"$RUNNER_TEMP/cross/$TARGET_OS\" 2>&1"
+    ));
+    assert!(ci.contains("`windows-z3` (not in `all`, 120 minutes)"));
+    assert!(ci.contains("name: cross-${{ matrix.os }}"));
+    // The check step passes no --allow-missing (its comments may name it).
+    let step_at = ci
+        .find("      - name: Check the files\n")
+        .expect("the check step");
+    let step_end = step_at
+        + ci[step_at..]
+            .find("      - name: Summary\n")
+            .expect("the step after it");
+    let step: Vec<&str> = ci[step_at..step_end]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let step = step.join("\n");
+    assert!(step.contains("windows-z3"), "{step}");
+    assert!(!step.contains("--allow-missing"), "{step}");
+    // The dist job is as it was: it reads no windows-z3.
+    let dist_at = ci.find("\n  dist:\n").expect("the dist job");
+    let dist_end = dist_at
+        + ci[dist_at..]
+            .find("\n  report:\n")
+            .expect("the job after it");
+    assert!(!ci[dist_at..dist_end].contains("windows-z3"));
+}
+
+/// The checker's windows-z3 (R6a): its self-test cases (pinned here and run),
+/// its options, and its lines on files made here.
+#[test]
+fn the_windows_z3_checker_checks_the_status_the_pe_and_the_license() {
+    let script = read("scripts/check-cross-artifacts.py");
+    for want in [
+        "windows-z3 clean PE passes",
+        "windows-z3 prints the sorted DLL list",
+        "windows-z3 allows ucrtbase.dll and bcrypt.dll",
+        "windows-z3 refuses MSVCP140.dll",
+        "windows-z3 refuses VCRUNTIME140.dll",
+        "windows-z3 refuses msvcrt.dll",
+        "windows-z3 refuses libwinpthread-1.dll",
+        "windows-z3 refuses libc++.dll",
+        "windows-z3 refuses libunwind.dll",
+        "windows-z3 refuses ucrtbased.dll",
+        "windows-z3 refuses msvcr120.dll",
+        "windows-z3 names a DLL outside the lists",
+        "windows-z3 refuses a GUI program",
+        "windows-z3 refuses an i386 PE",
+        "windows-z3 needs KERNEL32.dll",
+        "windows-z3 needs a UCRT DLL",
+        "windows-z3 z3.exe that is no PE",
+        "windows-z3 built without z3.exe fails",
+        "windows-z3 built without LICENSE.txt fails",
+        "windows-z3 LICENSE.txt without MIT License fails",
+        "windows-z3 empty LICENSE.txt fails",
+        "windows-z3 failed fails without --allow-missing",
+        "windows-z3 failed prints the stored log lines",
+        "windows-z3 failed passes with --allow-missing",
+        "windows-z3 skipped fails without --allow-missing",
+        "windows-z3 skipped passes with --allow-missing",
+        "windows-z3 failed with z3.exe present fails",
+        "windows-z3 skipped with LICENSE.txt present fails",
+        "windows-z3 bad status line fails",
+        "windows-z3 status line with a carriage return fails",
+        "windows-z3 status in capitals fails",
+        "windows-z3 empty status file fails",
+        "windows-z3 without z3-build.txt fails",
+        "windows-z3 extra DLL {name!r} is a lower-case DLL name",
+        "windows-z3 extra DLL {name!r} is not refused",
+    ] {
+        assert!(script.contains(want), "the self-test lacks {want:?}");
+    }
+    // The list of the extra DLLs starts empty: the first CI build measures them.
+    assert!(script.contains("Z3_WINDOWS_EXTRA_DLLS = ()"));
+    let r = Command::new("python3")
+        .args(["-I", "-B"])
+        .arg(root().join("scripts/check-cross-artifacts.py"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stdout));
+    let license = "Z3\nCopyright (c) Microsoft Corporation\nAll rights reserved.\n\nMIT License\n";
+    let d = fresh("z3-check");
+    std::fs::write(d.join("z3-build.txt"), "built\n").unwrap();
+    std::fs::write(
+        d.join("z3.exe"),
+        pe(
+            0x8664,
+            3,
+            &["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+        ),
+    )
+    .unwrap();
+    std::fs::write(d.join("LICENSE.txt"), license).unwrap();
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("2 DLLs: api-ms-win-crt-runtime-l1-1-0.dll, KERNEL32.dll"),
+        "{out}"
+    );
+    std::fs::write(
+        d.join("z3.exe"),
+        pe(
+            0x8664,
+            3,
+            &[
+                "KERNEL32.dll",
+                "api-ms-win-crt-runtime-l1-1-0.dll",
+                "VCRUNTIME140.dll",
+            ],
+        ),
+    )
+    .unwrap();
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("VCRUNTIME140.dll: the Visual C++ runtime"),
+        "{out}"
+    );
+    std::fs::write(
+        d.join("z3.exe"),
+        pe(
+            0x8664,
+            2,
+            &["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+        ),
+    )
+    .unwrap();
+    let (code, out) = check_with_commit("windows-z3", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("subsystem 2, expected 3 (console)"), "{out}");
+    let f = fresh("z3-check-failed");
+    std::fs::write(
+        f.join("z3-build.txt"),
+        "failed\nninja: build stopped: subcommand failed.\n",
+    )
+    .unwrap();
+    let (code, out) = check_with_commit("windows-z3", &f, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("failed: z3 for Windows was not built")
+            && out.contains("\n  | ninja: build stopped: subcommand failed."),
+        "{out}"
+    );
+    let (code, out) = check_with_commit("windows-z3", &f, &["--allow-missing"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("the Windows archive will have no z3"), "{out}");
+    for (os, extra) in [
+        ("linux", "--allow-missing"),
+        ("windows-z3", "--tests"),
+        ("windows-z3", "--runtime"),
+    ] {
+        let (code, _) = check_with_commit(os, &f, &[extra]);
+        assert_eq!(code, 2, "{os} {extra}");
     }
 }
