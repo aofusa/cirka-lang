@@ -18,7 +18,8 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
                                 OUT/open-sdk.files.sha256 and
                                 OUT/open-sdk.symlinks (the lists of the good
                                 Open SDK) and the fake lipos OUT/lipo,
-                                OUT/lipo-bad-slice and OUT/lipo-bad-archs;
+                                OUT/lipo-bad-slice, OUT/lipo-bad-archs and
+                                OUT/lipo-no-version;
                                 LIST is dist/llvm-tools.txt, REMOVED is
                                 dist/mingw-w64-removed-members.txt; KIND adds
                                 one unsafe member (see BAD_TAR and BAD_ZIP) or
@@ -26,6 +27,9 @@ releases" hold the files that dist/llvm-tools.txt names with dummy content
     list ARCHIVE                one line per member: TYPE MODE UID GID MTIME
                                 NAME TARGET-OR-SHA256 (TYPE d, f or l)
     cat ARCHIVE MEMBER          the content of one member
+    sha256 ARCHIVE MEMBER       the SHA-256 of one member
+    fat-sha256 ARCHIVE MEMBER   one line `ARCH SHA-256` per slice of a member
+                                that is a fat file of the fake lipo
     release-tree OUT LIST REMOVED KIND
                                 OUT/release/: the unpacked Linux fake release
                                 (KIND plain, inside, escape or escape-ar: see
@@ -42,6 +46,7 @@ import importlib.util
 import io
 import os
 import stat
+import struct
 import sys
 import tarfile
 import urllib.request
@@ -154,14 +159,87 @@ CORRUPT_MEMBER = "bin/ld.lld.exe"
 # The Windows zip holds the same builtins as the Linux release.
 OTHER = ["same-builtins"]
 
+# Real (tiny) Mach-O files for the bin/z3 of the macOS zips: the archives
+# check them with the code of scripts/check-cross-artifacts.py (thin, of the
+# zip's architecture, the arm64 one signed ad hoc with pages that match).
+# A thin executable of two segments, __TEXT (the first 4096 bytes, with the
+# header and the load commands in them) and __LINKEDIT (16 bytes, then the
+# signature of an arm64 one at the end of it, as ld64 puts it).
+MACHO_CPU = {"x86_64": 0x01000007, "arm64": 0x0100000C}
+MACHO_PAGE = 4096
+MACHO_LINKEDIT = b"z3-linkedit-data\0"[:16]
+LC_SEGMENT_64 = 0x19
+LC_CODE_SIGNATURE = 0x1D
+CS_MAGIC_EMBEDDED_SIGNATURE = 0xFADE0CC0
+CS_MAGIC_CODEDIRECTORY = 0xFADE0C02
+CS_IDENT = b"z3\0"
+
+
+def macho_segment(name, fileoff, filesize):
+    return struct.pack("<II16sQQQQIIII", LC_SEGMENT_64, 72, name, fileoff, MACHO_PAGE, fileoff, filesize, 7, 5, 0, 0)
+
+
+def ad_hoc_signature(body):
+    """The ad hoc signature of `body` (the whole slice before it): a
+    SuperBlob of one CodeDirectory of version 0x20400 (SHA-256, 4096-byte
+    pages, a short identifier, no special slot), as ld64 writes it."""
+    ncode = -(-len(body) // MACHO_PAGE)
+    head_len = 88
+    hash_off = head_len + len(CS_IDENT)
+    cd_len = hash_off + 32 * ncode
+    cd = struct.pack(
+        ">9IBBBBIIIIQQQQ",
+        CS_MAGIC_CODEDIRECTORY, cd_len, 0x20400, 0x20002, hash_off, head_len, 0, ncode, len(body),
+        32, 2, 0, 12, 0, 0, 0, 0, 0, 0, 0, 1,
+    )
+    assert len(cd) == head_len
+    cd += CS_IDENT
+    for k in range(ncode):
+        cd += hashlib.sha256(body[k * MACHO_PAGE : (k + 1) * MACHO_PAGE]).digest()
+    assert len(cd) == cd_len
+    return struct.pack(">III", CS_MAGIC_EMBEDDED_SIGNATURE, 20 + cd_len, 1) + struct.pack(">II", 0, 20) + cd
+
+
+def macho_z3(arch, signed, bad_page=False):
+    """A thin 64-bit Mach-O executable for `arch`. `signed`: it has an
+    LC_CODE_SIGNATURE and the ad hoc signature (arm64 only, as ld64 signs);
+    `bad_page`: a byte of its first page is changed after the signing."""
+    limit = MACHO_PAGE + len(MACHO_LINKEDIT)
+    sig_len = len(ad_hoc_signature(bytes(limit))) if signed else 0
+    cmds = macho_segment(b"__TEXT", 0, MACHO_PAGE)
+    cmds += macho_segment(b"__LINKEDIT", MACHO_PAGE, len(MACHO_LINKEDIT) + sig_len)
+    if signed:
+        cmds += struct.pack("<IIII", LC_CODE_SIGNATURE, 16, limit, sig_len)
+    head = struct.pack("<IIIIIIII", 0xFEEDFACF, MACHO_CPU[arch], 0, 2, 3 if signed else 2, len(cmds), 0, 0)
+    text = (head + cmds + f"z3 4.8.16 for macos-{arch}\n".encode()).ljust(MACHO_PAGE, b"\0")
+    body = text + MACHO_LINKEDIT
+    data = body + ad_hoc_signature(body) if signed else body
+    if bad_page:
+        data = data[:3000] + bytes([data[3000] ^ 1]) + data[3001:]
+    return data
+
+
+def macho_fat(*slices):
+    """A fat file (32-bit entries, big-endian) of the thin files `slices`."""
+    n = len(slices)
+    out = struct.pack(">II", 0xCAFEBABE, n)
+    body = b""
+    off = 0x4000
+    for data in slices:
+        cpu = struct.unpack_from("<I", data, 4)[0]
+        out += struct.pack(">IIIII", cpu, 0, off + len(body), len(data), 14)
+        body += data.ljust(-(-len(data) // 0x4000) * 0x4000, b"\0")
+    return out.ljust(off, b"\0") + body
+
+
 # The z3 zips of [z3-4.8.16] (the names of the real pins; the content is
 # fake): the key of the pin, the top directory (the zip is TOP.zip), the
-# content of bin/z3. A macOS bin/z3 starts with the line `fake-macho ARCH`,
+# content of bin/z3. A macOS bin/z3 is a real thin Mach-O file (see above),
 # which the fake lipo reads as the real one reads the Mach-O header.
 Z3_ZIPS = {
     "linux-x86_64": ("z3-4.8.16-x64-glibc-2.31", b"fake-elf\nz3 4.8.16 for linux-x86_64\n"),
-    "macos-x86_64": ("z3-4.8.16-x64-osx-10.16", b"fake-macho x86_64\nz3 4.8.16 for macos-x86_64\n"),
-    "macos-arm64": ("z3-4.8.16-arm64-osx-10.16", b"fake-macho arm64\nz3 4.8.16 for macos-arm64\n"),
+    "macos-x86_64": ("z3-4.8.16-x64-osx-10.16", macho_z3("x86_64", False)),
+    "macos-arm64": ("z3-4.8.16-arm64-osx-10.16", macho_z3("arm64", True)),
 }
 Z3_LICENCE_TEXT = b"z3: MIT License (fake)\n"
 # Changes to the z3 zips:
@@ -169,8 +247,34 @@ Z3_LICENCE_TEXT = b"z3: MIT License (fake)\n"
 #   z3-two-bin: the Linux zip has bin/z3 twice;
 #   z3-bin-link: the Linux zip's bin/z3 is a symbolic link;
 #   z3-no-licence: the macOS x86_64 zip has no LICENSE.txt;
-#   z3-licence-differs: the macOS arm64 zip's LICENSE.txt is another text.
-Z3_KINDS = ["z3-no-bin", "z3-two-bin", "z3-bin-link", "z3-no-licence", "z3-licence-differs"]
+#   z3-licence-differs: the macOS arm64 zip's LICENSE.txt is another text;
+#   z3-arm-unsigned: the arm64 zip's bin/z3 has no code signature;
+#   z3-arm-bad-page: its signature is there, but a page differs from its hash;
+#   z3-arm-is-x86: it is an x86_64 executable;
+#   z3-arm-fat: it is a fat file (a signed arm64 slice and an x86_64 one);
+#   z3-x86-is-arm: the x86_64 zip's bin/z3 is an arm64 executable;
+#   z3-x86-fat: it is a fat file.
+Z3_KINDS = [
+    "z3-no-bin",
+    "z3-two-bin",
+    "z3-bin-link",
+    "z3-no-licence",
+    "z3-licence-differs",
+    "z3-arm-unsigned",
+    "z3-arm-bad-page",
+    "z3-arm-is-x86",
+    "z3-arm-fat",
+    "z3-x86-is-arm",
+    "z3-x86-fat",
+]
+Z3_BAD_BIN = {
+    ("macos-arm64", "z3-arm-unsigned"): lambda: macho_z3("arm64", False),
+    ("macos-arm64", "z3-arm-bad-page"): lambda: macho_z3("arm64", True, bad_page=True),
+    ("macos-arm64", "z3-arm-is-x86"): lambda: macho_z3("x86_64", False),
+    ("macos-arm64", "z3-arm-fat"): lambda: macho_fat(macho_z3("arm64", True), macho_z3("x86_64", False)),
+    ("macos-x86_64", "z3-x86-is-arm"): lambda: macho_z3("arm64", True),
+    ("macos-x86_64", "z3-x86-fat"): lambda: macho_fat(macho_z3("arm64", True), macho_z3("x86_64", False)),
+}
 
 # The fake Open SDK: its top directory, files, links (one to a directory,
 # one through it) and an empty directory (the real one has two).
@@ -199,7 +303,9 @@ SDK_EMPTY_DIRS = ["usr/share/licenses/open-sdk/libiconv"]
 #   sdk-link-target: usr/lib/libc.tbd points to ../include/stdio.h;
 #   sdk-extra-link: usr/lib/libm.tbd -> libSystem.B.tbd is there too;
 #   sdk-hardlink: a hard link member (another member kind);
-#   sdk-top: the top directory is Other.sdk.
+#   sdk-top: the top directory is Other.sdk;
+#   sdk-link-empty-dir: a link to the empty directory (it would dangle in the
+#     archive, which drops empty directories).
 SDK_KINDS = [
     "sdk-changed-file",
     "sdk-missing-file",
@@ -208,22 +314,26 @@ SDK_KINDS = [
     "sdk-extra-link",
     "sdk-hardlink",
     "sdk-top",
+    "sdk-link-empty-dir",
 ]
 
 # A fake llvm-lipo with a fat format of its own: the line `!<fakefat>`, then
-# per slice the line `ARCH SIZE` and SIZE bytes. It takes -create IN... -output
-# OUT, OUT -archs, OUT -thin ARCH -output FILE and --version. MODE: good;
-# bad-slice (-thin arm64 gives the slice with its last byte changed);
-# bad-archs (-archs names the first slice only).
+# per slice the line `ARCH SIZE` and SIZE bytes; the inputs of -create are
+# thin Mach-O files, whose cpu type names the architecture. It takes -create
+# IN... -output OUT, OUT -archs, OUT -thin ARCH -output FILE and --version
+# (like the real one, its first line is its name alone, and the version is
+# on the second). MODE: good; bad-slice (-thin arm64 gives the slice with its
+# last byte changed); bad-archs (-archs names the first slice only);
+# no-version (--version has no line with "version").
 FAKE_LIPO = """#!/usr/bin/env python3
 import sys
 MODE = "@MODE@"
 MAGIC = b"!<fakefat>\\n"
+CPUS = {0x01000007: "x86_64", 0x0100000C: "arm64"}
 def arch_of(data):
-    first = data.split(b"\\n", 1)[0].split()
-    if len(first) != 2 or first[0] != b"fake-macho":
-        sys.exit("fake lipo: not a fake Mach-O file")
-    return first[1].decode()
+    if data[:4] != b"\\xcf\\xfa\\xed\\xfe" or int.from_bytes(data[4:8], "little") not in CPUS:
+        sys.exit("fake lipo: not a thin x86_64 or arm64 Mach-O file")
+    return CPUS[int.from_bytes(data[4:8], "little")]
 def slices(path):
     data = open(path, "rb").read()
     if not data.startswith(MAGIC):
@@ -237,8 +347,12 @@ def slices(path):
     return out
 a = sys.argv[1:]
 if a == ["--version"]:
-    print("fake llvm-lipo version 23, mode " + MODE)
-    print("a second line")
+    print("fake-lipo")
+    if MODE == "no-version":
+        print("nothing else")
+    else:
+        print("  fake llvm-lipo version 23, mode " + MODE)
+        print("a third line")
 elif a[:1] == ["-create"] and len(a) >= 5 and a[-2] == "-output":
     parts, seen = [], set()
     for p in a[1:-2]:
@@ -264,7 +378,7 @@ elif len(a) == 5 and a[1] == "-thin" and a[3] == "-output":
 else:
     sys.exit("fake lipo: " + " ".join(a))
 """
-LIPOS = {"lipo": "good", "lipo-bad-slice": "bad-slice", "lipo-bad-archs": "bad-archs"}
+LIPOS = {"lipo": "good", "lipo-bad-slice": "bad-slice", "lipo-bad-archs": "bad-archs", "lipo-no-version": "no-version"}
 
 
 def sha256_bytes(b):
@@ -691,6 +805,8 @@ def z3_zip(path, top, key, bad):
         zip_add(zf, f"{top}/", b"", 0o755, stat.S_IFDIR)
         zip_add(zf, f"{top}/bin/", b"", 0o755, stat.S_IFDIR)
         data = Z3_ZIPS[key][1]
+        if (key, bad) in Z3_BAD_BIN:
+            data = Z3_BAD_BIN[(key, bad)]()
         if key == "linux-x86_64" and bad == "z3-bin-link":
             zip_add(zf, f"{top}/bin/z3", b"libz3.so", 0o777, stat.S_IFLNK)
         elif not (key == "linux-x86_64" and bad == "z3-no-bin"):
@@ -739,6 +855,8 @@ def write_z3_and_sdk(out, cache, bad):
         links["usr/lib/libm.tbd"] = "libSystem.B.tbd"
     elif bad == "sdk-top":
         top = "Other.sdk"
+    elif bad == "sdk-link-empty-dir":
+        links["usr/lib/empty"] = "../" + SDK_EMPTY_DIRS[0].replace("usr/", "", 1)
     path = os.path.join(cache, SDK_FILE)
     build_tar(path, top, files, links, "hardlink" if bad == "sdk-hardlink" else None, SDK_EMPTY_DIRS)
     pins += ["[open-sdk]", 'sdk_version = "11.3"', ""]
@@ -933,6 +1051,30 @@ def cmd_cat(path, member):
     raise SystemExit(f"no member {member}")
 
 
+def member_data(path, member):
+    for kind, _, _, _, _, name, data in members(path):
+        if name == member and kind == "f":
+            return data
+    raise SystemExit(f"no member {member}")
+
+
+def cmd_sha256(path, member):
+    print(sha256_bytes(member_data(path, member)))
+
+
+def cmd_fat_sha256(path, member):
+    data = member_data(path, member)
+    magic = b"!<fakefat>\n"
+    if not data.startswith(magic):
+        raise SystemExit(f"{member} is not a fake fat file")
+    i = len(magic)
+    while i < len(data):
+        j = data.index(b"\n", i)
+        arch, size = data[i:j].decode().split()
+        print(arch, sha256_bytes(data[j + 1 : j + 1 + int(size)]))
+        i = j + 1 + int(size)
+
+
 def main(argv):
     cmd = argv[0]
     if cmd == "products":
@@ -953,6 +1095,10 @@ def main(argv):
         cmd_list(argv[1])
     elif cmd == "cat":
         cmd_cat(argv[1], argv[2])
+    elif cmd == "sha256":
+        cmd_sha256(argv[1], argv[2])
+    elif cmd == "fat-sha256":
+        cmd_fat_sha256(argv[1], argv[2])
     else:
         raise SystemExit(f"unknown command {cmd}")
 

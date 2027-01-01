@@ -5518,19 +5518,40 @@ fn the_archive_scripts_are_executable_and_parse() {
 
 // ---- z3 and the Open SDK in the archives (FEAT-0347, unit R5b1) ----
 
-/// The slices of the fake lipo's fat file (the helper's format: the line
-/// `!<fakefat>`, then per slice `ARCH SIZE` and SIZE bytes): (arch, text).
-fn fake_fat_slices(text: &str) -> Vec<(String, String)> {
-    let mut rest = text.strip_prefix("!<fakefat>\n").expect("a fake fat file");
-    let mut v = Vec::new();
-    while !rest.is_empty() {
-        let (head, tail) = rest.split_once('\n').unwrap();
-        let (arch, size) = head.split_once(' ').unwrap();
-        let size: usize = size.parse().unwrap();
-        v.push((arch.to_string(), tail[..size].to_string()));
-        rest = &tail[size..];
-    }
-    v
+/// The SHA-256 of `member` (below the top directory) of one of the case's
+/// pinned zips, as the helper computes it (the macOS bin/z3 are real Mach-O
+/// files, not text).
+fn pinned_zip_sha(case: &ArchiveCase, file: &str, member: &str) -> String {
+    let top = file.trim_end_matches(".zip");
+    let zip = case.pin_path(file);
+    let m = format!("{top}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["sha256", zip.to_str().unwrap(), m.as_str()],
+    );
+    assert_eq!(r.code, 0, "sha256 {m}: {}", r.stderr);
+    r.stdout.trim().to_string()
+}
+
+/// The slices of the fake lipo's fat file `member` of an archive, as
+/// (architecture, SHA-256) in their order.
+fn archive_fat_slices(out: &Path, suffix: &str, ext: &str, member: &str) -> Vec<(String, String)> {
+    let path = out.join(format!("cirka-{ARCHIVE_VERSION}-{suffix}.{ext}"));
+    let m = format!("cirka-{ARCHIVE_VERSION}-{suffix}/{member}");
+    let r = python(
+        ARCHIVE_HELPER,
+        &root(),
+        &["fat-sha256", path.to_str().unwrap(), m.as_str()],
+    );
+    assert_eq!(r.code, 0, "fat-sha256 {m}: {}", r.stderr);
+    r.stdout
+        .lines()
+        .map(|l| {
+            let (arch, sha) = l.split_once(' ').unwrap();
+            (arch.to_string(), sha.to_string())
+        })
+        .collect()
 }
 
 /// The text of `member` (below the top directory) of one of the case's
@@ -5626,17 +5647,16 @@ fn the_macos_z3_is_the_universal_of_the_two_zips_checked_slice_by_slice() {
     let r = case.run("out", &["--os", "macos"]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
     let out = case.dir.join("out");
-    let fat = archive_text(&out, "macos-universal", "tar.xz", "libexec/z3");
     assert_eq!(
-        fake_fat_slices(&fat),
+        archive_fat_slices(&out, "macos-universal", "tar.xz", "libexec/z3"),
         vec![
             (
                 "x86_64".to_string(),
-                pinned_zip_text(&case, Z3_X86_ZIP, "bin/z3")
+                pinned_zip_sha(&case, Z3_X86_ZIP, "bin/z3")
             ),
             (
                 "arm64".to_string(),
-                pinned_zip_text(&case, Z3_ARM_ZIP, "bin/z3")
+                pinned_zip_sha(&case, Z3_ARM_ZIP, "bin/z3")
             ),
         ]
     );
@@ -5652,19 +5672,37 @@ fn the_macos_z3_is_the_universal_of_the_two_zips_checked_slice_by_slice() {
         ),
         licence
     );
-    // The lipo's version (its first line only: plan risk 10) and the check.
+    // The lipo's version (its first line that holds "version", as the real
+    // one prints its name alone on line 1: plan risk 10), the checks of the
+    // two slices before the lipo runs, and the check after it.
     let lipo = case.dir.join("lipo");
     for want in [
         format!(
             "llvm-lipo: {}: fake llvm-lipo version 23, mode good",
             lipo.display()
         ),
+        format!("{Z3_X86_ZIP}: bin/z3: one thin x86_64 slice"),
+        format!("{Z3_ARM_ZIP}: bin/z3: arm64 signature: SHA-256, 4096-byte pages, 2 pages match"),
         "the universal libexec/z3 holds x86_64 and arm64, each slice the bin/z3 of its zip"
             .to_string(),
     ] {
         assert!(r.stdout.contains(&want), "{want}: {}", r.stdout);
     }
-    assert!(!r.stdout.contains("a second line"), "{}", r.stdout);
+    for not in ["lipo: fake-lipo", "a third line"] {
+        assert!(!r.stdout.contains(not), "{not}: {}", r.stdout);
+    }
+}
+
+#[test]
+fn the_lipo_version_line_is_the_first_one_with_version_or_else_the_first_line() {
+    // A lipo whose --version has no line with "version": its first line.
+    let case = ArchiveCase::new("arch-lipo-no-version");
+    let lipo = case.dir.join("lipo-no-version");
+    let r = case.run("out", &["--os", "macos", "--lipo", lipo.to_str().unwrap()]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    let want = format!("llvm-lipo: {}: fake-lipo\n", lipo.display());
+    assert!(r.stdout.contains(&want), "{}", r.stdout);
+    assert!(!r.stdout.contains("nothing else"), "{}", r.stdout);
 }
 
 #[test]
@@ -5835,6 +5873,44 @@ fn archive_refuses_a_z3_zip_without_one_bin_z3_and_one_licence() {
             "0 members are LICENSE.txt in the top directory",
         ),
         ("z3-licence-differs", "macos", Z3_ARM_ZIP, "differ"),
+        // The bin/z3 of a macOS zip: one thin slice of its architecture, the
+        // arm64 one with a signature that matches (checked before the lipo).
+        (
+            "z3-arm-unsigned",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: the arm64 slice has no code signature",
+        ),
+        (
+            "z3-arm-bad-page",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: the arm64 slice's code signature does not match its contents: 1 of 2 pages differ",
+        ),
+        (
+            "z3-arm-is-x86",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: is for cpu x86_64, not arm64",
+        ),
+        (
+            "z3-arm-fat",
+            "macos",
+            Z3_ARM_ZIP,
+            "bin/z3: holds 2 slices (arm64, x86_64), not one thin arm64 slice",
+        ),
+        (
+            "z3-x86-is-arm",
+            "macos",
+            Z3_X86_ZIP,
+            "bin/z3: is for cpu arm64, not x86_64",
+        ),
+        (
+            "z3-x86-fat",
+            "macos",
+            Z3_X86_ZIP,
+            "bin/z3: holds 2 slices (arm64, x86_64), not one thin x86_64 slice",
+        ),
     ] {
         let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
         let err = case.fails(1, &["--os", os]);
@@ -5902,6 +5978,11 @@ fn archive_refuses_an_open_sdk_that_is_not_the_tree_of_the_lists() {
             "sdk-top",
             "the top directory is 'Other.sdk', not MacOSX11.3.sdk",
         ),
+        (
+            "sdk-link-empty-dir",
+            "member 'usr/lib/empty': is a symbolic link to '../share/licenses/open-sdk/libiconv', \
+             a directory with no member below it",
+        ),
     ] {
         let case = ArchiveCase::with_bad(&format!("arch-{kind}"), Some(kind));
         let err = case.fails(1, &["--os", "macos"]);
@@ -5950,6 +6031,19 @@ fn an_open_sdk_refusal_gives_the_counts_and_the_first_10_differences() {
         &["--os", "macos", "--open-sdk-files", path.to_str().unwrap()],
     );
     assert!(err.contains("line 1: not a line of the list"), "{err}");
+    // A line of the links list with two arrows is unclear: which is the target?
+    let links = case.dir.join("two-arrows.symlinks");
+    std::fs::write(&links, "./usr/lib/libc.tbd -> libSystem.B.tbd -> more\n").unwrap();
+    let err = case.fails(
+        2,
+        &[
+            "--os",
+            "macos",
+            "--open-sdk-symlinks",
+            links.to_str().unwrap(),
+        ],
+    );
+    assert!(err.contains("line 1: more than one ' -> '"), "{err}");
 }
 
 // ---- scripts/dist-scan-archives.sh (FEAT-0347, R5c, fix round 1) ----

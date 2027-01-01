@@ -62,9 +62,14 @@ What it does, in this order:
      zip's as libexec/z3 (0755) and share/licenses/z3/LICENSE.txt. The macOS
      archive takes one universal libexec/z3 that --lipo (default
      llvm-lipo-23 when it is on PATH, else llvm-lipo; the first line of its
-     --version is printed) makes with -create from the two macOS zips
-     (`make_universal_z3`): -archs must say exactly x86_64 and arm64, and
-     -thin of each must be that zip's bin/z3, byte for byte; the two
+     --version that holds "version", or its first line, is printed) makes with -create from the two macOS zips
+     (`make_universal_z3`): before the lipo runs, the x86_64 zip's bin/z3 is
+     one thin x86_64 Mach-O file, and the arm64 zip's is one thin arm64 file
+     with a code signature that matches it (scripts/check-cross-artifacts.py's
+     `macho_entries`, `macho_slice` and `code_signature_note`: macOS kills an
+     arm64 program without one; the import rules of that script are for our
+     compiler, not z3, and are not used); -archs must say exactly x86_64 and
+     arm64, and -thin of each must be that zip's bin/z3, byte for byte; the two
      LICENSE.txt must be identical, and are copied once. The Windows archive
      takes products/windows/libexec/z3.exe as it is when the product has it
      (0755), and has no z3 otherwise (the log says so).
@@ -74,7 +79,9 @@ What it does, in this order:
      and the tree compared exactly with --open-sdk-files (the regular files,
      as `sha256sum` prints them, `./path`) and --open-sdk-symlinks (`./path ->
      target`): the same files with the same SHA-256, the same links with the
-     same targets, nothing more (unpack refuses the other member kinds). A
+     same targets, nothing more (unpack refuses the other member kinds, and a
+     link to a directory with no member below it; a line of the symlinks list
+     with more than one ' -> ' is refused as unclear). A
      difference fails with the counts and the first 10 differences. An
      empty directory of the SDK is not kept (an archive holds the
      directories above its files and links only).
@@ -87,6 +94,7 @@ there are two, both values); 2 a wrong argument or an unreadable input.
 import argparse
 import hashlib
 import http.client
+import importlib.util
 import lzma
 import os
 import posixpath
@@ -776,7 +784,9 @@ def unpack(archive, label, dest, wanted, dir_links=False):
     when its data cannot be read, "cannot be written" when the disk refuses
     it. A wanted link that ends at a directory is refused, unless
     `dir_links` is true (the Open SDK's `Versions/Current -> A`): the
-    directory is then created with the others."""
+    directory is then created with the others, but a directory with no member
+    below it is still refused (it would dangle in an archive, which holds no
+    empty directory)."""
     members = zip_members if archive.endswith(".zip") else tar_members
     top = None
     kinds = {}
@@ -849,6 +859,11 @@ def unpack(archive, label, dest, wanted, dir_links=False):
         if end_kind == "dir":
             if not dir_links:
                 raise Refuse(f"{what}: is a symbolic link to {ascii(links[rel])}, which is a directory")
+            if end and end not in below:
+                raise Refuse(
+                    f"{what}: is a symbolic link to {ascii(links[rel])}, a directory with no member below it"
+                    " (it would dangle in the archive, which holds no empty directory)"
+                )
             if end:
                 need_dirs.add(end)
             continue
@@ -1144,8 +1159,11 @@ def unpack_z3(path, label, dest):
 
 def resolve_lipo(args):
     """--lipo, or the first of LIPO_DEFAULTS on PATH (the last one when none
-    is). Prints the path and the first line of its --version (the image's
-    llvm-lipo is the one input of the archives that is not pinned)."""
+    is). Prints the path and the first line of its --version that holds
+    "version" in any case, or its first line when none does (the real
+    llvm-lipo prints its name alone on line 1 and `LLVM version 23...` on a
+    later one; the image's llvm-lipo is the one input of the archives that is
+    not pinned)."""
     if args.lipo is None:
         args.lipo = next((n for n in LIPO_DEFAULTS if shutil.which(n)), LIPO_DEFAULTS[-1])
     try:
@@ -1158,7 +1176,8 @@ def resolve_lipo(args):
     if r.returncode != 0 or not lines:
         raise Usage(f"--lipo {args.lipo}: `--version` failed (exit {r.returncode})")
     where = shutil.which(args.lipo) or args.lipo
-    note(f"llvm-lipo: {where}: {lines[0]}")
+    line = next((l for l in lines if "version" in l.lower()), lines[0])
+    note(f"llvm-lipo: {where}: {line}")
 
 
 def run_lipo(lipo, argv, what):
@@ -1172,11 +1191,64 @@ def run_lipo(lipo, argv, what):
     return r.stdout
 
 
+def load_checker():
+    """scripts/check-cross-artifacts.py (R5b2's checks of Mach-O files),
+    loaded by its path; no bytecode is written next to it."""
+    spec = importlib.util.spec_from_file_location(
+        "check_cross_artifacts", os.path.join(ROOT, "scripts", "check-cross-artifacts.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    keep = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
+    return mod
+
+
+def check_z3_slice(checker, arch, name, path):
+    """The bin/z3 of the macOS zip `name` for `arch`: one thin Mach-O file of
+    that architecture. An arm64 one must carry a code signature that matches
+    its pages (macOS kills an arm64 program without one): the checks of
+    `checker` on the signature, and only those (its import rules are for our
+    compiler; z3 links libc++). Returns the line for the log."""
+    cpu = {"x86_64": checker.CPU_X86_64, "arm64": checker.CPU_ARM64}[arch]
+    what = f"{name}: {Z3_BIN}"
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Refuse(f"{what}: cannot be read: {e}")
+    try:
+        entries = checker.macho_entries(data)
+        names = [checker.CPU_NAMES.get(c, hex(c)) for c, _, _ in entries]
+        if len(entries) != 1:
+            raise Refuse(f"{what}: holds {len(entries)} slices ({', '.join(names)}), not one thin {arch} slice")
+        if entries[0][0] != cpu:
+            raise Refuse(f"{what}: is for cpu {names[0]}, not {arch}")
+        if entries[0][1] != 0:
+            raise Refuse(f"{what}: is a fat file with one {arch} slice, not a thin file")
+        if arch != "arm64":
+            return f"{what}: one thin {arch} slice"
+        signature = checker.macho_slice(data, 0)[2]
+        if signature is None:
+            raise Refuse(f"{what}: the arm64 slice has no code signature (macOS kills an unsigned arm64 program)")
+        return f"{what}: {checker.code_signature_note(data, signature, 'arm64')}"
+    except checker.Bad as e:
+        raise Refuse(f"{what}: {e}")
+
+
 def make_universal_z3(lipo, zips, work):
     """The universal libexec/z3 of the macOS archive: `lipo -create` of the
     two zips' bin/z3, checked with -archs (exactly x86_64 and arm64) and
-    -thin (each slice is its zip's bin/z3, byte for byte). `zips` maps the
+    -thin (each slice is its zip's bin/z3, byte for byte). Before that, each
+    bin/z3 is checked as one thin slice of its architecture, the arm64 one
+    with a code signature that matches it (`check_z3_slice`). `zips` maps the
     architecture to (the zip's file name, its Extracted). Returns the path."""
+    checker = load_checker()
+    for arch, (name, ex) in zips.items():
+        note(check_z3_slice(checker, arch, name, ex.files[Z3_BIN]))
     out = os.path.join(work, "z3-universal", "z3")
     os.makedirs(os.path.dirname(out))
     inputs = [zips[a][1].files[Z3_BIN] for a in Z3_MACOS]
@@ -1223,6 +1295,8 @@ def read_sdk_lists(files_path, links_path):
             m = whole(rx, line)
             if not m:
                 raise Usage(f"{path} line {i}: not a line of the list")
+            if not sha_first and line.count(" -> ") > 1:
+                raise Usage(f"{path} line {i}: more than one ' -> ' (the target is not clear)")
             rel, value = (m.group(2), m.group(1)) if sha_first else (m.group(1), m.group(2))
             if rel in entries:
                 raise Usage(f"{path} line {i}: {ascii('./' + rel)} is listed twice")
