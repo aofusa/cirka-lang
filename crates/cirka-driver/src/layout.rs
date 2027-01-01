@@ -424,6 +424,12 @@ mod tests {
         );
         assert_eq!((cfg.clang.as_str(), cfg.ar.as_str()), ("my-clang", "my-ar"));
         assert!(!cfg.clang_in_layout);
+        // `CIRKA_CLANG` that names the layout's own clang is the variable's
+        // case too: its links get no `-fuse-ld=lld` (FEAT-0347 R3).
+        let own = llvm.join(exe("clang"));
+        let by_name = from(&[("CIRKA_CLANG", own.to_str().unwrap())], &layout);
+        assert_eq!(Path::new(&by_name.clang), own);
+        assert!(!by_name.clang_in_layout);
         // What the variables leave unset still comes from the layout.
         assert_eq!(Path::new(&cfg.nm), llvm.join(exe("llvm-nm")));
         assert_eq!(cfg.z3.as_deref(), Some("my-z3"));

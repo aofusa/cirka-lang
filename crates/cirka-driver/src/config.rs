@@ -13,9 +13,12 @@ pub struct Config {
     pub clang: String,
     /// Whether `clang` is the installed layout's (`libexec/llvm/bin/clang`,
     /// taken because `CIRKA_CLANG` was unset), next to which the archive
-    /// ships `ld64.lld`; false for a clang from `CIRKA_CLANG` or `PATH`. On
-    /// a Mac, only this clang links macOS programs with lld
-    /// ([`crate::native::macos_uses_lld`], ADR-262).
+    /// ships `ld.lld` and `ld64.lld`; false for a clang from `CIRKA_CLANG`
+    /// (also one that names the layout's own clang) or `PATH`. On a Mac, only
+    /// this clang links macOS programs with lld
+    /// ([`crate::native::macos_uses_lld`], ADR-262); off macOS, only this
+    /// clang's links add `-fuse-ld=lld`
+    /// ([`crate::native::links_with_layout_lld`], FEAT-0347).
     pub clang_in_layout: bool,
     /// `CIRKA_OPT`: LLVM `opt` (IR verification in tests).
     pub opt: String,
